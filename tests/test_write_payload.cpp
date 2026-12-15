@@ -4,7 +4,8 @@
  * KbCoreDispatch clears the reply area before running a command so a failed
  * command cannot leak bytes from the previous request. The data region is
  * shared between request payload and reply, so that clear must be skipped for
- * KbCmdWrite. The previous revision cleared unconditionally: any client that
+ * every input-bearing command: KbCmdWrite, KbCmdKernelWrite and KbCmdCall.
+ * The previous revision cleared unconditionally: any client that
  * declared a reply capacity on a write had its payload zeroed in the kernel,
  * and the write silently succeeded with zeros.
  *
@@ -68,9 +69,29 @@ int main() {
         KB_CHECK_EQ(region[32], 0xAAu);
     }
 
-    // 3. Every other command is treated as reply-only.
-    for (uint32_t cmd = KbCmdPing; cmd <= KbCmdStop; ++cmd) {
-        if (cmd == KbCmdWrite) continue;
+    // 3. KernelWrite and Call payloads also survive the preamble.
+    {
+        const unsigned char pattern[64] = {0x11, 0x22, 0x33, 0x44};
+        std::memcpy(region.data(), pattern, sizeof(pattern));
+        KB_HEADER h = Make(KbCmdKernelWrite, 64, 64, 64);
+        h.p0 = 0xFFFFF80000000000ull;
+        KB_CHECK_EQ(Preamble(&h, region.data(), kCap), KB_STATUS_SUCCESS);
+        KB_CHECK(std::memcmp(region.data(), pattern, sizeof(pattern)) == 0);
+    }
+    {
+        KB_CALL_ARGS args{};
+        args.target = 0xFFFFF80000000000ull;
+        std::memcpy(region.data(), &args, sizeof(args));
+        KB_HEADER h = Make(KbCmdCall, sizeof(KB_CALL_RESULT), sizeof(KB_CALL_ARGS), 0);
+        KB_CHECK_EQ(Preamble(&h, region.data(), kCap), KB_STATUS_SUCCESS);
+        KB_CALL_ARGS after{};
+        std::memcpy(&after, region.data(), sizeof(after));
+        KB_CHECK(after.target == args.target);
+    }
+
+    // 4. Every other command is treated as reply-only.
+    for (uint32_t cmd = KbCmdPing; cmd <= KbCmdMax; ++cmd) {
+        if (KbCmdUsesDataRegionAsInput(cmd)) continue;
         KB_HEADER h = Make(cmd, 16, 0, 0);
         if (KbValidateRequest(&h, kCap) != KB_STATUS_SUCCESS) continue;
         std::memset(region.data(), 0x5A, region.size());
@@ -79,7 +100,7 @@ int main() {
         KB_CHECK_EQ(region[16], 0x5Au);
     }
 
-    // 4. A rejected request is never cleared and never dispatched.
+    // 5. A rejected request is never cleared and never dispatched.
     {
         std::memset(region.data(), 0x11, region.size());
         KB_HEADER h = Make(KbCmdWrite, 0, 0, kCap + 1);

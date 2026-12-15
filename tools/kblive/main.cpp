@@ -801,6 +801,18 @@ int wmain(int argc, wchar_t** argv)
              "ReadMemory(0x10) %s", accepted ? "was accepted" : "rejected");
     }
     {
+        /* KbCreateThread rejects a kernel-range entry point at the bottom:
+           RtlCreateUserThread can only enter user VA, so a kernel start would
+           fault the new thread. The same KbIsUserVa predicate guards the typed
+           Read/Write commands and this check proves it is enforced live. */
+        uint32_t bad_tid = 0;
+        bool accepted = client.CreateThread(pid, 0xFFFFF80001234000ull, 0, 0,
+                                            &bad_tid, &error);
+        Emit("neg_thread_start", accepted || bad_tid != 0 ? "FAIL" : "PASS",
+             "CreateThread(kernel VA) %s tid=%u",
+             accepted ? "was accepted" : "rejected", bad_tid);
+    }
+    {
         /* Wrong thread ownership: spin_tid belongs to pid, not to pid+1's
            lookup. A tid from this process passed with the child pid must be
            rejected by ResolveThread's IoThreadToProcess check. */
@@ -848,6 +860,66 @@ int wmain(int argc, wchar_t** argv)
                  "ReadMemory(one committed page + one unmapped) %s",
                  accepted ? "was accepted" : "rejected");
         }
+    }
+
+    /* 16c. Unrestricted kernel VA read against the real driver. The base of
+       ntoskrnl.exe is obtained from EnumDeviceDrivers (a documented user-mode
+       API) and must be a mapped, readable kernel VA; its first two bytes are
+       the MZ signature. This cross-checks the result against a known value
+       instead of trusting the driver's own status. */
+    {
+        LPVOID modules[64] = {};
+        DWORD needed = 0;
+        if (!EnumDeviceDrivers(modules, sizeof(modules), &needed) || needed == 0) {
+            Emit("kernel_read", "SKIP", "EnumDeviceDrivers unavailable");
+        } else {
+            const uint64_t ntoskrnl = reinterpret_cast<uint64_t>(modules[0]);
+            unsigned char mz[2] = {};
+            if (!client.KernelRead(ntoskrnl, mz, sizeof(mz), &error)) {
+                Emit("kernel_read", "FAIL",
+                     "KernelRead(ntoskrnl 0x%llX): %s",
+                     static_cast<unsigned long long>(ntoskrnl), error.c_str());
+            } else {
+                const bool ok = (mz[0] == 'M' && mz[1] == 'Z');
+                Emit("kernel_read", ok ? "PASS" : "FAIL",
+                     "ntoskrnl=0x%llX MZ=0x%02X%02X",
+                     static_cast<unsigned long long>(ntoskrnl), mz[0], mz[1]);
+            }
+        }
+    }
+    /* 16d. Fault cases run live again: KbValidateVa walks the page tables and
+       rejects unmapped/incompatible VAs before any copy or indirect call, so
+       these must fail cleanly instead of raising BugCheck 0x50. */
+    {
+        constexpr uint64_t bad_va = 0xFFFFFFFFFFFFF000ull;
+        unsigned char buf[16] = {};
+        bool accepted = client.KernelRead(bad_va, buf, sizeof(buf), &error);
+        Emit("kernel_read_fault", accepted ? "FAIL" : "PASS",
+             "KernelRead(0x%llX) %s",
+             static_cast<unsigned long long>(bad_va),
+             accepted ? "was accepted" : "rejected cleanly");
+    }
+    {
+        constexpr uint64_t bad_va = 0xFFFFFFFFFFFFF000ull;
+        unsigned char src[16] = {};
+        bool accepted = client.KernelWrite(bad_va, src, sizeof(src), &error);
+        Emit("kernel_write_fault", accepted ? "FAIL" : "PASS",
+             "KernelWrite(0x%llX) %s",
+             static_cast<unsigned long long>(bad_va),
+             accepted ? "was accepted" : "rejected cleanly");
+    }
+    {
+        constexpr uint64_t bad_fn = 0xFFFFFFFFFFFFF000ull;
+        const uint64_t args[3] = {0x1122334455667788ull,
+                                  0x8877665544332211ull,
+                                  0x0123456789ABCDEFull};
+        uint64_t ret = 0;
+        int32_t exception_code = 0;
+        bool accepted = client.CallKernel(bad_fn, args, 3, &ret, &exception_code, &error);
+        Emit("kernel_call_fault", accepted ? "FAIL" : "PASS",
+             "CallKernel(0x%llX) %s",
+             static_cast<unsigned long long>(bad_fn),
+             accepted ? "was accepted" : "rejected cleanly");
     }
 
     /* 17. Stop: must succeed, and the core must be dead afterwards. */

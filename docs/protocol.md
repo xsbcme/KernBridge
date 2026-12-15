@@ -43,10 +43,23 @@ KernBridge 的 Service/IOCTL 与 kdmapper/Section+Event 两条传输路径共用
 | 14 | Suspend | `p0=pid`, `p1=tid` |
 | 15 | Resume | `p0=pid`, `p1=tid` |
 | 16 | Stop | Retires the worker and channel / 停止 worker 并回收通道 |
+| 17 | KernelRead | `p0=address`, `p2=size`; arbitrary user or kernel VA, bytes in data region / 任意用户或内核虚拟地址，字节在数据区 |
+| 18 | KernelWrite | `p0=address`, `p2=size`, `p3=size`; input bytes in data region / 数据区携带写入字节 |
+| 19 | Call | `in=data=KB_CALL_ARGS`, `out=data=KB_CALL_RESULT`; invokes an absolute kernel VA / 调用绝对内核地址 |
 
-Command IDs 1–16 are fixed in v1. `KbCmdNone` and IDs above `KbCmdStop` are invalid.
+Command IDs 1–19 are fixed in v1. Commands 17–19 are additive: an older driver rejects them with `STATUS_INVALID_DEVICE_REQUEST`, and a v1 client never emits them. `KbCmdNone` and IDs above `KbCmdMax` are invalid. Commands 17–19 are advertised by `KB_CAP_KERNEL_RW` and `KB_CAP_CALL`.
 
-v1 固定使用命令编号 1–16。`KbCmdNone` 和大于 `KbCmdStop` 的编号均无效。
+v1 固定使用命令编号 1–19。17–19 为增量扩展：旧驱动以 `STATUS_INVALID_DEVICE_REQUEST` 拒绝，v1 客户端不会发出。`KbCmdNone` 和大于 `KbCmdMax` 的编号无效。17–19 通过 `KB_CAP_KERNEL_RW` 与 `KB_CAP_CALL` 通告。
+
+### Unrestricted commands / 不受限命令
+
+`KbCmdKernelRead` / `KbCmdKernelWrite` take an absolute virtual address in `p0` and a byte count in `p2`. Before touching the range, the kernel calls `KbValidateVa()` to walk the active page tables (4-/5-level, 2 MB/1 GB large pages) and confirm the mapping and RW permissions; page-table frames are read with `MmCopyMemory(MM_COPY_MEMORY_PHYSICAL)`. Reads then use `MmCopyMemory`, writes use `RtlCopyMemory` under SEH. An unmapped or non-writable address returns `STATUS_ACCESS_VIOLATION` before any access; SEH only covers the check-to-use race. No pid is involved.
+
+`KbCmdCall` carries `KB_CALL_ARGS` (80 bytes: target VA, `argc` 0–8, `arg[8]`) in the data region and returns `KB_CALL_RESULT` (16 bytes: 64-bit return value, 32-bit exception code). `KbValidateVa()` checks the target is executable before invocation. The target is then called through a fixed 8-argument x64 function pointer; extra slots are zero-filled. A faulting target yields `exception_code != 0` with a zero return value while the command status stays success.
+
+`KbCmdKernelRead` / `KbCmdKernelWrite` 使用 `p0` 中的绝对虚拟地址和 `p2` 中的字节数。触碰内存前，内核调用 `KbValidateVa()` 遍历当前页表（4/5 级、2 MB/1 GB 大页），确认映射与 RW 权限；页表帧通过 `MmCopyMemory(MM_COPY_MEMORY_PHYSICAL)` 读取。随后读走 `MmCopyMemory`、写在 SEH 内走 `RtlCopyMemory`。未映射或不可写的地址在任何访问之前返回 `STATUS_ACCESS_VIOLATION`；SEH 只覆盖检查与使用之间的竞态。不涉及 pid。
+
+`KbCmdCall` 在数据区携带 `KB_CALL_ARGS`（80 字节：目标 VA、`argc` 0–8、`arg[8]`），返回 `KB_CALL_RESULT`（16 字节：64 位返回值、32 位异常码）。调用前由 `KbValidateVa()` 确认目标可执行。随后通过固定 8 参数的 x64 函数指针调用，未使用的参数槽置零。目标故障时返回 `exception_code != 0`、返回值为 0，而命令状态仍为成功。
 
 ## Bounds and validation / 边界与校验
 
@@ -56,7 +69,9 @@ The shared memory is 1 MiB. The header begins at offset 0, and the data region b
 
 Reserved fields must be zero. Fixed-width wire structures do not carry user pointers, handles, C++ objects, or compiler-dependent bitfields. Existing field meaning or layout changes require a protocol-version change; new command IDs require explicit bounds, authorization, output, and compatibility rules.
 
-保留字段必须为零。wire 结构不携带用户指针、句柄、C++ 对象或依赖编译器的位域。已有字段语义或布局变化时必须升级协议版本；新增命令必须定义容量边界、授权、输出和兼容规则。
+Address validation lives in the kernel, not in the caller: typed memory commands and `KbCmdThread` use the shared `KbIsUserVa()` predicate from `protocol.h`; `KbProcInfo` reads PEB and EPROCESS fields through `KbSafeReadField()` (`MmCopyMemory`), so an unmapped field yields an NTSTATUS instead of a kernel-mode fault; `KbCoreDispatch()` rejects a NULL data view when the header declares an input or output region and writes the status back on every early return.
+
+地址校验位于内核而非调用端：类型化内存命令与 `KbCmdThread` 共用 `protocol.h` 的 `KbIsUserVa()` 谓词；`KbProcInfo` 通过 `KbSafeReadField()`（`MmCopyMemory`）读取 PEB/EPROCESS 字段，未映射字段返回 NTSTATUS 而非内核态故障；`KbCoreDispatch()` 在请求头声明输入/输出区而数据视图为 NULL 时直接拒绝，所有早退路径均写回 status。
 
 ## Transport mapping / 传输映射
 

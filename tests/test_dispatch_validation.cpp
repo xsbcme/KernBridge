@@ -39,7 +39,7 @@ constexpr uint32_t kCap = 0x1000;
 
 int main() {
     // 0. Happy path for every command, with the minimum legal payload.
-    for (uint32_t cmd = KbCmdPing; cmd <= KbCmdStop; ++cmd) {
+    for (uint32_t cmd = KbCmdPing; cmd <= KbCmdMax; ++cmd) {
         KB_HEADER h = Make(cmd);
         switch (cmd) {
         case KbCmdRead:
@@ -66,6 +66,18 @@ int main() {
         case KbCmdProtect:
             h.p2 = 0x1000;
             break;
+        case KbCmdKernelRead:
+            h.p0 = 0xFFFFF80001234567ull;
+            h.p2 = 16; h.out_capacity = 16;
+            break;
+        case KbCmdKernelWrite:
+            h.p0 = 0xFFFFF80001234567ull;
+            h.p2 = 16; h.in_size = 16;
+            break;
+        case KbCmdCall:
+            h.in_size = sizeof(KB_CALL_ARGS);
+            h.out_capacity = sizeof(KB_CALL_RESULT);
+            break;
         default:
             break;
         }
@@ -87,11 +99,11 @@ int main() {
         KB_CHECK_EQ(KbValidateRequest(&h, kCap), KB_STATUS_REVISION_MISMATCH);
     }
 
-    // 3. Command range: 0 is not a command, above Stop is unknown.
+    // 3. Command range: 0 is not a command, above KbCmdMax is unknown.
     {
         KB_HEADER h = Make(KbCmdNone);
         KB_CHECK_EQ(KbValidateRequest(&h, kCap), KB_STATUS_INVALID_DEVICE_REQUEST);
-        h = Make(KbCmdStop + 1);
+        h = Make(KbCmdMax + 1);
         KB_CHECK_EQ(KbValidateRequest(&h, kCap), KB_STATUS_INVALID_DEVICE_REQUEST);
         h = Make(0xFFFFFFFFu);
         KB_CHECK_EQ(KbValidateRequest(&h, kCap), KB_STATUS_INVALID_DEVICE_REQUEST);
@@ -202,10 +214,12 @@ int main() {
         KB_CHECK_EQ(KbValidateRequest(&h, kCap), KB_STATUS_SUCCESS);
     }
 
-    // 9. Only KbCmdWrite carries its payload in the data region.
+    // 9. Data-region payload commands are Write, KernelWrite and Call.
     KB_CHECK(KbCmdUsesDataRegionAsInput(KbCmdWrite) == 1);
-    for (uint32_t cmd = KbCmdPing; cmd <= KbCmdStop; ++cmd) {
-        if (cmd == KbCmdWrite) continue;
+    KB_CHECK(KbCmdUsesDataRegionAsInput(KbCmdKernelWrite) == 1);
+    KB_CHECK(KbCmdUsesDataRegionAsInput(KbCmdCall) == 1);
+    for (uint32_t cmd = KbCmdPing; cmd <= KbCmdMax; ++cmd) {
+        if (cmd == KbCmdWrite || cmd == KbCmdKernelWrite || cmd == KbCmdCall) continue;
         KB_CHECK(KbCmdUsesDataRegionAsInput(cmd) == 0);
     }
 
@@ -218,6 +232,87 @@ int main() {
     KB_CHECK(static_cast<uint64_t>(KB_MAX_THREAD_ENTRIES) * sizeof(KB_THREAD_ENTRY) <=
              KB_MAX_DATA_SIZE);
 
-    std::puts("test_dispatch_validation: PASS");
+    // 10b. Shared user-VA predicate: the typed primitives and KbCreateThread
+    //      must agree on the same boundary. Kernel VAs and non-canonical
+    //      addresses are not user addresses; the top user page is.
+    KB_CHECK(KbIsUserVa(0x1000) == 1);
+    KB_CHECK(KbIsUserVa(0x00007FFFFFFFFFFEull) == 1);
+    KB_CHECK(KbIsUserVa(0) == 0);
+    KB_CHECK(KbIsUserVa(KB_USER_VA_LIMIT) == 0);
+    KB_CHECK(KbIsUserVa(0x0000800000000000ull) == 0);
+    KB_CHECK(KbIsUserVa(0xFFFF800000000000ull) == 0);
+    KB_CHECK(KbIsUserVa(0xFFFFFFFFFFFFF000ull) == 0);
+
+    // 11. Kernel read: address + size + output capacity are all checked.
+    {
+        KB_HEADER h = Make(KbCmdKernelRead);
+        h.p0 = 0xFFFFF80000000000ull; h.p2 = kCap; h.out_capacity = kCap;
+        KB_CHECK_EQ(KbValidateRequest(&h, kCap), KB_STATUS_SUCCESS);
+
+        h = Make(KbCmdKernelRead);               // no address
+        h.p2 = 16; h.out_capacity = 16;
+        KB_CHECK_EQ(KbValidateRequest(&h, kCap), KB_STATUS_INVALID_PARAMETER);
+
+        h = Make(KbCmdKernelRead);               // zero size
+        h.p0 = 0x1000; h.out_capacity = kCap;
+        KB_CHECK_EQ(KbValidateRequest(&h, kCap), KB_STATUS_BUFFER_TOO_SMALL);
+
+        h = Make(KbCmdKernelRead);               // size past the data region
+        h.p0 = 0x1000; h.p2 = kCap + 1; h.out_capacity = kCap + 1;
+        KB_CHECK_EQ(KbValidateRequest(&h, kCap), KB_STATUS_BUFFER_TOO_SMALL);
+
+        h = Make(KbCmdKernelRead);               // reply larger than declared buffer
+        h.p0 = 0x1000; h.p2 = 64; h.out_capacity = 63;
+        KB_CHECK_EQ(KbValidateRequest(&h, kCap), KB_STATUS_BUFFER_TOO_SMALL);
+
+        h = Make(KbCmdKernelRead);               // a kernel VA is a legal address
+        h.p0 = 0xFFFFF80001234567ull; h.p2 = 8; h.out_capacity = 8;
+        KB_CHECK_EQ(KbValidateRequest(&h, kCap), KB_STATUS_SUCCESS);
+    }
+
+    // 12. Kernel write: input payload must back the declared size.
+    {
+        KB_HEADER h = Make(KbCmdKernelWrite);
+        h.p0 = 0xFFFFF80000000000ull; h.p2 = 32; h.in_size = 32;
+        KB_CHECK_EQ(KbValidateRequest(&h, kCap), KB_STATUS_SUCCESS);
+
+        h = Make(KbCmdKernelWrite);              // no address
+        h.p2 = 8; h.in_size = 8;
+        KB_CHECK_EQ(KbValidateRequest(&h, kCap), KB_STATUS_INVALID_PARAMETER);
+
+        h = Make(KbCmdKernelWrite);              // zero size
+        h.p0 = 0x1000; h.in_size = 8;
+        KB_CHECK_EQ(KbValidateRequest(&h, kCap), KB_STATUS_BUFFER_TOO_SMALL);
+
+        h = Make(KbCmdKernelWrite);              // size past the region
+        h.p0 = 0x1000; h.p2 = kCap + 1; h.in_size = kCap + 1;
+        KB_CHECK_EQ(KbValidateRequest(&h, kCap), KB_STATUS_BUFFER_TOO_SMALL);
+
+        h = Make(KbCmdKernelWrite);              // declared copy > payload
+        h.p0 = 0x1000; h.p2 = 32; h.in_size = 31;
+        KB_CHECK_EQ(KbValidateRequest(&h, kCap), KB_STATUS_BUFFER_TOO_SMALL);
+    }
+
+    // 13. Generic call: both fixed structs must fit the region.
+    {
+        {
+            KB_HEADER empty_call = Make(KbCmdCall);
+            KB_CHECK_EQ(KbValidateRequest(&empty_call, kCap), KB_STATUS_BUFFER_TOO_SMALL);
+        }
+
+        KB_HEADER h = Make(KbCmdCall);
+        h.in_size = sizeof(KB_CALL_ARGS) - 1; h.out_capacity = sizeof(KB_CALL_RESULT);
+        KB_CHECK_EQ(KbValidateRequest(&h, kCap), KB_STATUS_BUFFER_TOO_SMALL);
+
+        h = Make(KbCmdCall);
+        h.in_size = sizeof(KB_CALL_ARGS); h.out_capacity = sizeof(KB_CALL_RESULT) - 1;
+        KB_CHECK_EQ(KbValidateRequest(&h, kCap), KB_STATUS_BUFFER_TOO_SMALL);
+
+        h = Make(KbCmdCall);
+        h.in_size = sizeof(KB_CALL_ARGS); h.out_capacity = sizeof(KB_CALL_RESULT);
+        KB_CHECK_EQ(KbValidateRequest(&h, kCap), KB_STATUS_SUCCESS);
+    }
+
+    std::puts("test_dispatch_validation: PASS (all 19 commands, bounds verified)");
     return 0;
 }

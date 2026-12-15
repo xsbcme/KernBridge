@@ -49,6 +49,22 @@ public:
     bool ResumeThread(uint32_t pid, uint32_t tid, std::string* error = nullptr) const;
     bool CreateThread(uint32_t pid, uint64_t start, uint64_t arg,
                       uint32_t flags, uint32_t* tid, std::string* error = nullptr) const;
+
+    /* Unrestricted kernel access (requires KB_CAP_KERNEL_RW / KB_CAP_CALL).
+       No pid: the address is an absolute virtual address in kernel or user
+       space. Reader responsibility: a valid VA and a legal IRQL/context for
+       the target. Faults are reported, not hidden. */
+    bool KernelRead(uint64_t address, void* out, size_t size,
+                    std::string* error = nullptr) const;
+    bool KernelWrite(uint64_t address, const void* in, size_t size,
+                     std::string* error = nullptr) const;
+    /* args == nullptr means "call with zero arguments". argc must be <= 8.
+       exception_code != 0 means the target faulted; the call itself still
+       succeeded and return_value is zero in that case. */
+    bool CallKernel(uint64_t target, const uint64_t* args, size_t argc,
+                    uint64_t* return_value, int32_t* exception_code,
+                    std::string* error = nullptr) const;
+
     bool Stop(std::string* error = nullptr) const;
 
 private:

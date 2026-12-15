@@ -1,8 +1,8 @@
 /*
  * test_primitive_contract -- guards the end-to-end primitive surface:
- *   1. Every wire command 1..16 has a named constant (fixed protocol).
+ *   1. Every wire command 1..19 has a named constant (fixed protocol).
  *   2. The user-mode facade exposes a typed method for every command that
- *      the kernel dispatch table handles.
+ *      the kernel dispatch table handles, including the unrestricted calls.
  *   3. KbCmdStop is a success command on the wire and reaches the worker's
  *      teardown path (asserted through a recording transport).
  *   4. KB_CONTEXT_VIEW carries a complete amd64 integer register set, so a
@@ -45,6 +45,14 @@ public:
                 std::memcpy(data, &info, sizeof(info));
             }
         }
+        if (request.cmd == KbCmdCall) {
+            reply->out_size = sizeof(KB_CALL_RESULT);
+            if (capacity >= sizeof(KB_CALL_RESULT) && data != nullptr) {
+                KB_CALL_RESULT result{};
+                result.return_value = 0x5566778899AABBCCull;
+                std::memcpy(data, &result, sizeof(result));
+            }
+        }
         if (written) *written = reply->out_size;
         (void)capacity;
         return true;
@@ -60,7 +68,9 @@ const uint32_t kKernelCommands[] = {
     KbCmdPing, KbCmdVersion, KbCmdRead, KbCmdWrite, KbCmdQuery,
     KbCmdProtect, KbCmdAlloc, KbCmdFree, KbCmdThread, KbCmdProcInfo,
     KbCmdModuleEnum, KbCmdThreadEnum, KbCmdGetContext,
-    KbCmdSuspend, KbCmdResume, KbCmdStop
+    KbCmdSuspend, KbCmdResume,
+    KbCmdKernelRead, KbCmdKernelWrite, KbCmdCall,
+    KbCmdStop
 };
 
 }  // namespace
@@ -83,6 +93,10 @@ int main() {
     KB_CHECK(KbCmdSuspend    == 14);
     KB_CHECK(KbCmdResume     == 15);
     KB_CHECK(KbCmdStop       == 16);
+    KB_CHECK(KbCmdKernelRead  == 17);
+    KB_CHECK(KbCmdKernelWrite == 18);
+    KB_CHECK(KbCmdCall        == 19);
+    KB_CHECK(KbCmdMax         == 19);
 
     /* 2. Every command is reachable through a typed client method. */
     auto transport = std::make_unique<ContractTransport>();
@@ -118,10 +132,16 @@ int main() {
     KB_CHECK(client.GetContext(1, 2, &view, &error));
     KB_CHECK(client.SuspendThread(1, 2, &error));
     KB_CHECK(client.ResumeThread(1, 2, &error));
+    uint64_t ret = 0;
+    int32_t exception = 0;
+    KB_CHECK(client.KernelRead(0xFFFFF80001234567ull, buf, sizeof(buf), &error));
+    KB_CHECK(client.KernelWrite(0xFFFFF80001234567ull, buf, sizeof(buf), &error));
+    const uint64_t call_args[2] = {7, 9};
+    KB_CHECK(client.CallKernel(0xFFFFF80001234000ull, call_args, 2, &ret, &exception, &error));
     KB_CHECK(client.Stop(&error));
 
-    KB_CHECK(rec->calls.size() == 16);
-    for (size_t i = 0; i < 16; ++i) {
+    KB_CHECK(rec->calls.size() == 19);
+    for (size_t i = 0; i < 19; ++i) {
         KB_CHECK(rec->calls[i].cmd == kKernelCommands[i]);
         KB_CHECK(rec->calls[i].magic == KERNBRIDGE_PROTOCOL_MAGIC);
         KB_CHECK(rec->calls[i].version == KERNBRIDGE_PROTOCOL_VERSION);

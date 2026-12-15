@@ -37,6 +37,7 @@
     <ClCompile Include="src\dispatch.c" />
     <ClCompile Include="src\primitives.c" />
     <ClCompile Include="src\process.c" />
+    <ClCompile Include="src\unrestricted.c" />
     <ClCompile Include="src\channel.c" />
   </ItemGroup>
   <ItemGroup>

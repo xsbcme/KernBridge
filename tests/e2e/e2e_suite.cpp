@@ -259,6 +259,17 @@ Builder Thread(KernBridgeClient* c, const SuiteConfig& cfg) {
                      cfg.thread_start_oracle(tid, &recorded) && recorded == cfg.thread_start,
                      "CreateThread did not record the requested entry point");
     }
+    /* Bottom-layer guard: a kernel-range start address must be rejected by
+       the worker, not accepted and left to fault when the thread runs. */
+    {
+        std::string bad_error;
+        uint32_t bad_tid = 0;
+        const bool accepted = c->CreateThread(cfg.pid, 0xFFFFF80001234000ull,
+                                              0, 0, &bad_tid, &bad_error);
+        KB_E2E_CHECK(b, !accepted,
+                     "CreateThread accepted a kernel-range start address");
+        KB_E2E_CHECK(b, bad_tid == 0, "rejected CreateThread still returned a tid");
+    }
     b.Note("tid=" + std::to_string(tid));
     return b;
 }
@@ -277,6 +288,77 @@ Builder SuspendResume(KernBridgeClient* c, const SuiteConfig& cfg, uint32_t tid)
         KB_E2E_CHECK(b, !cfg.is_thread_suspended(tid), "worker did not clear suspended state");
     }
     b.Note("tid=" + std::to_string(tid));
+    return b;
+}
+
+/* Unrestricted command chain: write a non-uniform pattern into a kernel VA,
+   read it back byte-for-byte, then call a known kernel function and verify
+   both the return value and the worker's captured target/arguments. */
+Builder KernelReadWrite(KernBridgeClient* c, const SuiteConfig& cfg) {
+    Builder b{"kernel_read_write"};
+    if (cfg.kernel_base == 0) { b.Skip("no kernel VA provided"); return b; }
+    std::string error;
+    unsigned char pattern[kPatternSize];
+    for (size_t i = 0; i < kPatternSize; ++i) pattern[i] = PatternByte(i ^ 0x3Fu);
+    if (!c->KernelWrite(cfg.kernel_base, pattern, sizeof(pattern), &error)) {
+        b.Fail("kernel write: " + error); return b;
+    }
+    unsigned char out[kPatternSize] = {};
+    if (!c->KernelRead(cfg.kernel_base, out, sizeof(out), &error)) {
+        b.Fail("kernel read: " + error); return b;
+    }
+    size_t mismatches = 0;
+    size_t first_bad = 0;
+    for (size_t i = 0; i < kPatternSize; ++i) {
+        if (out[i] != pattern[i]) { if (mismatches == 0) first_bad = i; ++mismatches; }
+    }
+    KB_E2E_CHECK(b, mismatches == 0,
+                 "kernel readback mismatch (" + std::to_string(mismatches) +
+                 " bytes differ, first@" + std::to_string(first_bad) + ")");
+    b.Note("base=" + Hex(cfg.kernel_base));
+    return b;
+}
+
+Builder KernelCall(KernBridgeClient* c, const SuiteConfig& cfg) {
+    Builder b{"kernel_call"};
+    if (cfg.kernel_fn == 0) { b.Skip("no kernel function VA provided"); return b; }
+    std::string error;
+    const uint64_t args[3] = {11, 22, 33};
+    uint64_t ret = 0;
+    int32_t exception = -1;
+    if (!c->CallKernel(cfg.kernel_fn, args, 3, &ret, &exception, &error)) {
+        b.Fail("kernel call: " + error); return b;
+    }
+    KB_E2E_CHECK(b, exception == 0, "unexpected fault code");
+    KB_E2E_CHECK(b, ret == 66, "unexpected return value");
+    /* Oracle: prove the wire reached the worker with the exact target/args. */
+    if (cfg.last_kernel_call) {
+        uint64_t target = 0;
+        uint32_t argc = 0;
+        KB_E2E_CHECK(b, cfg.last_kernel_call(&target, &argc),
+                     "no kernel call observed by worker");
+        KB_E2E_CHECK(b, target == cfg.kernel_fn, "worker saw wrong call target");
+        KB_E2E_CHECK(b, argc == 3, "worker saw wrong argc");
+    }
+    b.Note("ret=" + std::to_string(ret) + " calls=" +
+           std::to_string(cfg.kernel_call_count ? cfg.kernel_call_count() : 0));
+    return b;
+}
+
+Builder KernelCallFault(KernBridgeClient* c, const SuiteConfig& cfg) {
+    Builder b{"kernel_call_fault"};
+    if (cfg.kernel_fn == 0) { b.Skip("no kernel function VA provided"); return b; }
+    /* An unregistered target stands in for an invalid function address. The
+       command must still succeed and carry the fault in exception_code. */
+    const uint64_t bad_target = cfg.kernel_fn + 0x1000ull;
+    std::string error;
+    uint64_t ret = 0xFFFFFFFFFFFFFFFFull;
+    int32_t exception = 0;
+    if (!c->CallKernel(bad_target, nullptr, 0, &ret, &exception, &error)) {
+        b.Fail("faulting kernel call: " + error); return b;
+    }
+    KB_E2E_CHECK(b, exception != 0, "fault was not reported");
+    KB_E2E_CHECK(b, ret == 0, "return value not zeroed on fault");
     return b;
 }
 
@@ -376,6 +458,20 @@ std::vector<CaseOutcome> RunSuite(KernBridgeClient* client, const SuiteConfig& c
                                  4242, 0x1000, 0,
                                  static_cast<uint32_t>(KB_MAX_DATA_SIZE) + 1u,
                                  KB_STATUS_BUFFER_TOO_SMALL).Done());
+    results.push_back(WireReject(cfg.raw, "wire_kernel_read_oversize", KbCmdKernelRead,
+                                 KERNBRIDGE_PROTOCOL_MAGIC, KERNBRIDGE_PROTOCOL_VERSION,
+                                 0xFFFFF80000000000ull,
+                                 static_cast<uint64_t>(KB_MAX_DATA_SIZE) + 1u, 0,
+                                 static_cast<uint32_t>(KB_MAX_DATA_SIZE) + 1u,
+                                 KB_STATUS_BUFFER_TOO_SMALL).Done());
+    results.push_back(WireReject(cfg.raw, "wire_kernel_write_short", KbCmdKernelWrite,
+                                 KERNBRIDGE_PROTOCOL_MAGIC, KERNBRIDGE_PROTOCOL_VERSION,
+                                 0xFFFFF80000000000ull, 64, 0, 0,
+                                 KB_STATUS_BUFFER_TOO_SMALL).Done());
+    results.push_back(WireReject(cfg.raw, "wire_call_short_in", KbCmdCall,
+                                 KERNBRIDGE_PROTOCOL_MAGIC, KERNBRIDGE_PROTOCOL_VERSION,
+                                 0, 0, 0, sizeof(KB_CALL_RESULT),
+                                 KB_STATUS_BUFFER_TOO_SMALL).Done());
 
     results.push_back(ProcInfo(client, cfg).Done());
     results.push_back(ModuleEnum(client, cfg).Done());
@@ -390,6 +486,9 @@ std::vector<CaseOutcome> RunSuite(KernBridgeClient* client, const SuiteConfig& c
     results.push_back(Free(client, &cfg).Done());
     results.push_back(Thread(client, cfg).Done());
     results.push_back(SuspendResume(client, cfg, first_tid).Done());
+    results.push_back(KernelReadWrite(client, cfg).Done());
+    results.push_back(KernelCall(client, cfg).Done());
+    results.push_back(KernelCallFault(client, cfg).Done());
     results.push_back(Stop(client).Done());  // terminal: must be last
     return results;
 }

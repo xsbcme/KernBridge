@@ -23,10 +23,15 @@ NTSTATUS KbGetContext(HANDLE pid, HANDLE tid, KB_CONTEXT_VIEW* view);
 NTSTATUS KbSuspendThread(HANDLE pid, HANDLE tid);
 NTSTATUS KbResumeThread(HANDLE pid, HANDLE tid);
 NTSTATUS KbCreateThread(HANDLE pid, UINT64 start, UINT64 arg, ULONG flags, HANDLE* tid_out);
+/* Unrestricted primitives from unrestricted.c. */
+NTSTATUS KbKernelRead(UINT64 address, void* output, ULONG size, ULONG* bytes_done);
+NTSTATUS KbKernelWrite(UINT64 address, const void* input, ULONG size, ULONG* bytes_done);
+NTSTATUS KbCallKernel(const KB_CALL_ARGS* args, KB_CALL_RESULT* result);
 
 ULONG KbCoreCapabilities(void)
 {
-    return KB_CAP_MEMORY | KB_CAP_PROCESS | KB_CAP_THREAD | KB_CAP_SECTION;
+    return KB_CAP_MEMORY | KB_CAP_PROCESS | KB_CAP_THREAD | KB_CAP_SECTION |
+           KB_CAP_KERNEL_RW | KB_CAP_CALL;
 }
 
 void KbCoreBuildVersion(KERNBRIDGE_VERSION_INFO* info)
@@ -57,10 +62,31 @@ NTSTATUS KbCoreDispatch(KB_CORE* core, KB_HEADER* header,
     /* After KbCmdStop the core is torn down; the service facade's device
        object outlives it, so every later IOCTL must fail instead of
        dereferencing released objects. */
-    if (core == NULL || core->ready == 0) return STATUS_DEVICE_NOT_READY;
+    if (core == NULL || core->ready == 0) {
+        if (header != NULL) header->status = STATUS_DEVICE_NOT_READY;
+        return STATUS_DEVICE_NOT_READY;
+    }
+    if (header == NULL) return STATUS_INVALID_PARAMETER;
 
     status = ValidateHeader(header, data_capacity);
-    if (!NT_SUCCESS(status)) return status;
+    if (!NT_SUCCESS(status)) {
+        /* Keep the reply header consistent on early exit: the IOCTL facade
+           has no worker to overwrite status from the return value. */
+        if (header != NULL) header->status = status;
+        return status;
+    }
+
+    /* A declared input or output region must have an actual buffer behind
+       it. Several cases (Version, Read, ProcInfo, ...) write through buf
+       before their primitive can check it; a NULL view would be a kernel-mode
+       write to address 0. Reject at the single boundary instead of relying on
+       every primitive to repeat the check. */
+    if (data == NULL && (header->out_capacity != 0 || header->in_size != 0)) {
+        header->status = STATUS_INVALID_PARAMETER;
+        header->out_size = 0;
+        if (bytes_written != NULL) *bytes_written = 0;
+        return STATUS_INVALID_PARAMETER;
+    }
 
     /* Clear the response area so a failed command never leaks stale bytes.
        Never do this for commands whose payload sits in the same region:
@@ -170,6 +196,29 @@ NTSTATUS KbCoreDispatch(KB_CORE* core, KB_HEADER* header,
            Releasing resources in this frame would double-free. */
         status = STATUS_SUCCESS;
         break;
+
+    case KbCmdKernelRead:
+        /* p0 is an absolute VA now, not a pid. Bounds were enforced by
+           KbValidateRequest exactly as for the typed Read command. */
+        status = KbKernelRead(header->p0, buf, (ULONG)header->p2, &used);
+        break;
+
+    case KbCmdKernelWrite:
+        status = KbKernelWrite(header->p0, buf, (ULONG)header->p2, &used);
+        break;
+
+    case KbCmdCall: {
+        /* Data region carries KB_CALL_ARGS in and KB_CALL_RESULT out. It is
+           not zeroed by the preamble (KbCmdUsesDataRegionAsInput), so args
+           survive until KbCallKernel copies them to locals. */
+        KB_CALL_RESULT result;
+        status = KbCallKernel((const KB_CALL_ARGS*)buf, &result);
+        if (NT_SUCCESS(status)) {
+            RtlCopyMemory(buf, &result, sizeof(result));
+            used = sizeof(result);
+        }
+        break;
+    }
 
     default:
         status = STATUS_INVALID_DEVICE_REQUEST;

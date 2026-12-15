@@ -248,6 +248,62 @@ bool KernBridgeClient::CreateThread(uint32_t pid, uint64_t start, uint64_t arg,
     return true;
 }
 
+bool KernBridgeClient::KernelRead(uint64_t address, void* out,
+                                  size_t size, std::string* error) const {
+    if (out == nullptr || size == 0) { if (error) *error = "invalid buffer"; return false; }
+    if (!FitsDataRegion(size, error)) return false;
+    KB_HEADER reply{};
+    return impl_->Invoke(MakeHeader(KbCmdKernelRead, address, 0, size, 0, 0,
+                                    static_cast<uint32_t>(size)),
+                         out, size, &reply, error);
+}
+
+bool KernBridgeClient::KernelWrite(uint64_t address, const void* in,
+                                   size_t size, std::string* error) const {
+    if (in == nullptr || size == 0) { if (error) *error = "invalid buffer"; return false; }
+    if (!FitsDataRegion(size, error)) return false;
+    KB_HEADER reply{};
+    return impl_->Invoke(MakeHeader(KbCmdKernelWrite, address, 0, size, 0,
+                                    static_cast<uint32_t>(size), 0),
+                         const_cast<void*>(in), size, &reply, error);
+}
+
+bool KernBridgeClient::CallKernel(uint64_t target, const uint64_t* args, size_t argc,
+                                  uint64_t* return_value, int32_t* exception_code,
+                                  std::string* error) const {
+    if (target == 0) { if (error) *error = "null call target"; return false; }
+    if (argc > KB_CALL_MAX_ARGS) {
+        if (error) *error = "argc exceeds KB_CALL_MAX_ARGS";
+        return false;
+    }
+    if (argc != 0 && args == nullptr) {
+        if (error) *error = "null argument array with non-zero argc";
+        return false;
+    }
+
+    KB_CALL_ARGS request{};
+    request.target = target;
+    request.argc = static_cast<uint32_t>(argc);
+    for (size_t i = 0; i < argc; ++i) request.arg[i] = args[i];
+
+    KB_HEADER reply{};
+    if (!impl_->Invoke(MakeHeader(KbCmdCall, 0, 0, 0, 0,
+                                  static_cast<uint32_t>(sizeof(request)),
+                                  static_cast<uint32_t>(sizeof(KB_CALL_RESULT))),
+                       &request, sizeof(request), &reply, error)) return false;
+    if (reply.out_size < sizeof(KB_CALL_RESULT)) {
+        if (error) *error = "short kernel call reply";
+        return false;
+    }
+    /* The transport copied the data region (which now holds KB_CALL_RESULT)
+       back into `request`'s storage. */
+    KB_CALL_RESULT result{};
+    std::memcpy(&result, &request, sizeof(result));
+    if (exception_code != nullptr) *exception_code = result.exception_code;
+    if (return_value != nullptr) *return_value = result.return_value;
+    return true;
+}
+
 bool KernBridgeClient::Stop(std::string* error) const {
     KB_HEADER reply{};
     return impl_->Invoke(MakeHeader(KbCmdStop, 0, 0, 0, 0, 0, 0),

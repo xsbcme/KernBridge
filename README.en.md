@@ -101,14 +101,14 @@ Default CTest and mock E2E validate deterministic user-mode behavior and do not 
 | --- | --- | --- |
 | Unit | Protocol ABI, request bounds, command routing, client and loader state | Pass; two Global named-object cases may skip due to permissions |
 | Section integration | Real Section/Event worker, Stop, exit, and reconnect | Pass |
-| Mock E2E | Malformed requests, state chain, and readback validation | Pass |
-| Live E2E | Service + IOCTL, kdmapper + Section, and real kernel primitives | Requires a dedicated elevated host; not yet completed |
+| Mock E2E | Malformed requests, state chain, readback, and kernel VA/generic call | Pass |
+| Live E2E | kdmapper + Section, real kernel primitives, and invalid-address rejection | Completed: 29/29 PASS; Service + IOCTL blocked by host signing policy |
 
-On December 15, 2026, the local 22-test CTest run had 20 passes, 2 permission-related skips, and 0 failures. See the [test coverage review](docs/TEST-COVERAGE.md) and [live E2E record](docs/LIVE-E2E-2026-12-15.md).
+The local CTest run has 23 entries, all passing (0 failures, 0 skips); mock E2E reports 27/27 PASS, and kdmapper + Section live E2E reports 29/29 PASS with no new minidump. See the [test coverage review](docs/TEST-COVERAGE.md) and [live E2E record](docs/LIVE-E2E-2026-12-15.md).
 
 ## Scope and safety boundary
 
-KernBridge bounds process, memory, and thread operations to explicit protocol commands and input limits. It does not expose a generic kernel-call interface or arbitrary address dereferences. Service/IOCTL and kdmapper/Section are both supported core paths; signing policy, external loader provenance, and production deployment approval depend on the deployment environment.
+KernBridge provides typed process/memory/thread commands (1-16) and an unrestricted kernel-access extension (17-19): arbitrary virtual-address read/write and a generic kernel function call. All commands share the 72-byte header, with input/output still bounded to the data region. Invalid addresses are rejected by the kernel before any memory is touched: `KbIsUserVa()` centralizes the user-VA boundary, `KbValidateVa()` walks the page tables to verify mapping and permissions, and `KbSafeReadField()` reads fields through `MmCopyMemory`. SEH is only a second line of defense; faults are reported through NTSTATUS / KB_CALL_RESULT instead of bugchecking, and validation is never delegated to the caller. Service/IOCTL and kdmapper/Section are both supported core paths; signing policy, external loader provenance, and production deployment approval depend on the deployment environment.
 
 Use this project only on systems and processes you own or are explicitly authorized to test. See [project scope](docs/WORK-SCOPE.md) and the [dual-load architecture](docs/DUAL-LOAD-ARCHITECTURE.md).
 

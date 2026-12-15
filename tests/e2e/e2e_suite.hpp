@@ -37,6 +37,14 @@ struct SuiteConfig {
        live runner uses external Win32 oracles instead). */
     std::function<bool(uint32_t tid)> is_thread_suspended;
     std::function<bool(uint32_t tid, uint64_t* start)> thread_start_oracle;
+
+    /* Unrestricted-kernel cases. kernel_base/fn are supplied by the caller;
+       0 skips the relevant case. The oracles let a mock prove the target and
+       arguments actually reached the worker, not just that status was zero. */
+    uint64_t kernel_base = 0;
+    uint64_t kernel_fn = 0;
+    std::function<uint32_t()> kernel_call_count;
+    std::function<bool(uint64_t* target, uint32_t* argc)> last_kernel_call;
 };
 
 const char* CaseResultName(CaseResult result);

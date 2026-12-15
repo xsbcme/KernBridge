@@ -37,6 +37,11 @@ bool CreateNamed(HANDLE* out, bool is_section, const wchar_t* name,
 constexpr uint32_t kMemCommit = 0x1000u;
 constexpr uint32_t kMemPrivate = 0x20000u;
 
+/* Stand-in for a fixed kernel function address. KbCmdCall does no symbolic
+   resolution: the fake worker recognises this one VA and computes a known
+   result so E2E can verify the whole wire round trip. */
+constexpr uint64_t kFakeKernelFn = 0xFFFFF80001234100ull;
+
 }  // namespace
 
 FakeSectionWorker::FakeSectionWorker(Tags tags) : tags_(std::move(tags)) {}
@@ -156,6 +161,10 @@ int32_t FakeSectionWorker::Dispatch(KB_HEADER* h, unsigned char* data,
     }
 
     case KbCmdThread: {
+        /* Mirror the kernel's bottom-layer guard: a thread entry point must
+           be a user VA. A kernel-range start cannot execute in user mode and
+           would fault the new thread, so reject it before creating one. */
+        if (!KbIsUserVa(h->p1)) return KB_STATUS_INVALID_PARAMETER;
         const uint32_t tid = next_tid_++;
         {
             std::lock_guard<std::mutex> lock(state_mutex_);
@@ -240,10 +249,112 @@ int32_t FakeSectionWorker::Dispatch(KB_HEADER* h, unsigned char* data,
         stats_.stops.fetch_add(1);
         break;
 
+    /* Unrestricted commands: absolute VA, no pid. The fake kernel regions are
+       separate from the process regions so the E2E case can prove a kernel VA
+       is reachable without an Alloc in the process map. */
+    case KbCmdKernelRead: {
+        LocatedRegion loc;
+        {
+            std::lock_guard<std::mutex> lock(state_mutex_);
+            for (auto& entry : kernel_regions_) {
+                const uint64_t base = entry.first;
+                if (h->p0 >= base && h->p0 - base <= entry.second.size &&
+                    h->p2 <= entry.second.size - (h->p0 - base)) {
+                    loc = LocatedRegion{base, &entry.second};
+                    break;
+                }
+            }
+        }
+        if (loc.region == nullptr) return KB_STATUS_ACCESS_VIOLATION;
+        std::memcpy(data, loc.region->bytes.data() + (h->p0 - loc.base),
+                    static_cast<size_t>(h->p2));
+        *used = static_cast<ULONG>(h->p2);
+        break;
+    }
+
+    case KbCmdKernelWrite: {
+        LocatedRegion loc;
+        {
+            std::lock_guard<std::mutex> lock(state_mutex_);
+            for (auto& entry : kernel_regions_) {
+                const uint64_t base = entry.first;
+                if (h->p0 >= base && h->p0 - base <= entry.second.size &&
+                    h->p2 <= entry.second.size - (h->p0 - base)) {
+                    loc = LocatedRegion{base, &entry.second};
+                    break;
+                }
+            }
+        }
+        if (loc.region == nullptr) return KB_STATUS_ACCESS_VIOLATION;
+        std::memcpy(loc.region->bytes.data() + (h->p0 - loc.base),
+                    data, static_cast<size_t>(h->p2));
+        *used = static_cast<ULONG>(h->p2);
+        break;
+    }
+
+    case KbCmdCall: {
+        KB_CALL_ARGS args{};
+        std::memcpy(&args, data, sizeof(args));
+        if (args.argc > KB_CALL_MAX_ARGS) return KB_STATUS_INVALID_PARAMETER;
+        {
+            std::lock_guard<std::mutex> lock(state_mutex_);
+            ++call_count_;
+            last_call_target_ = args.target;
+            last_call_argc_ = args.argc;
+            for (uint32_t i = 0; i < KB_CALL_MAX_ARGS; ++i) {
+                last_call_args_[i] = args.arg[i];
+            }
+        }
+        KB_CALL_RESULT result{};
+        if (args.target == kFakeKernelFn) {
+            /* Deterministic: sum of supplied args, no fault. */
+            for (uint32_t i = 0; i < args.argc; ++i) result.return_value += args.arg[i];
+        } else {
+            /* Unknown target stands in for a faulting call: report an SEH
+               code through the out-of-band field, command still succeeds. */
+            result.exception_code = static_cast<int32_t>(0xC0000005u);
+        }
+        std::memcpy(data, &result, sizeof(result));
+        *used = static_cast<ULONG>(sizeof(result));
+        break;
+    }
+
     default:
         return KB_STATUS_INVALID_DEVICE_REQUEST;
     }
     return KB_STATUS_SUCCESS;
+}
+
+bool FakeSectionWorker::AddKernelRegion(uint64_t base, const unsigned char* bytes,
+                                        size_t size) {
+    if (base == 0 || bytes == nullptr || size == 0) return false;
+    Region region;
+    region.size = size;
+    region.protect = 0x04;
+    region.bytes.assign(bytes, bytes + size);
+    std::lock_guard<std::mutex> lock(state_mutex_);
+    kernel_regions_[base] = std::move(region);
+    return true;
+}
+
+uint32_t FakeSectionWorker::KernelCallCount() const {
+    std::lock_guard<std::mutex> lock(state_mutex_);
+    return call_count_;
+}
+
+bool FakeSectionWorker::LastKernelCallTarget(uint64_t* target) const {
+    std::lock_guard<std::mutex> lock(state_mutex_);
+    if (call_count_ == 0) return false;
+    if (target != nullptr) *target = last_call_target_;
+    return true;
+}
+
+bool FakeSectionWorker::LastKernelCallArgs(uint64_t* args, uint32_t* argc) const {
+    std::lock_guard<std::mutex> lock(state_mutex_);
+    if (call_count_ == 0) return false;
+    for (uint32_t i = 0; i < KB_CALL_MAX_ARGS; ++i) args[i] = last_call_args_[i];
+    *argc = last_call_argc_;
+    return true;
 }
 
 bool FakeSectionWorker::IsSuspended(uint32_t tid) const {

@@ -234,6 +234,22 @@ int wmain(int argc, wchar_t** argv) {
         cfg.thread_start_oracle = [w](uint32_t tid, uint64_t* start) {
             return w->ThreadStart(tid, start);
         };
+        /* Register a fake kernel VA block and a stand-in kernel function.
+           No real kernel state is touched in mock mode. */
+        constexpr uint64_t kMockKernelBase = 0xFFFFF80001234000ull;
+        std::vector<unsigned char> kernel_block(256, 0);
+        if (!w->AddKernelRegion(kMockKernelBase, kernel_block.data(), kernel_block.size())) {
+            std::fprintf(stderr, "E2E_SETUP_ERROR cannot register fake kernel VA\n");
+            return 1;
+        }
+        cfg.kernel_base = kMockKernelBase;
+        cfg.kernel_fn = 0xFFFFF80001234100ull;  /* recognised by the fake worker */
+        cfg.kernel_call_count = [w]() { return w->KernelCallCount(); };
+        cfg.last_kernel_call = [w](uint64_t* target, uint32_t* argc) {
+            uint64_t ignored[KB_CALL_MAX_ARGS] = {};
+            return w->LastKernelCallTarget(target) &&
+                   w->LastKernelCallArgs(ignored, argc);
+        };
     }
 
     const auto results = kernbridge_e2e::RunSuite(&client, cfg);

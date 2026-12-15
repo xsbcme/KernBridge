@@ -33,10 +33,9 @@ NTSTATUS KbReadMemory(HANDLE pid, UINT64 address, void* output,
     NTSTATUS status;
 
     if (output == NULL || size == 0) return STATUS_INVALID_PARAMETER;
-    /* Reject addresses that cannot be a user-mode VA on x64. */
-    if (address == 0 || address >= 0x00007FFFFFFFFFFFULL) {
-        return STATUS_ACCESS_VIOLATION;
-    }
+    /* Reject addresses that cannot be a user-mode VA on x64. One shared
+       predicate so the typed commands can never drift from KbCreateThread. */
+    if (!KbIsUserVa(address)) return STATUS_ACCESS_VIOLATION;
 
     status = KbResolveProcess(pid, &process);
     if (!NT_SUCCESS(status)) return status;
@@ -61,9 +60,7 @@ NTSTATUS KbWriteMemory(HANDLE pid, UINT64 address, const void* input,
     NTSTATUS status;
 
     if (input == NULL || size == 0) return STATUS_INVALID_PARAMETER;
-    if (address == 0 || address >= 0x00007FFFFFFFFFFFULL) {
-        return STATUS_ACCESS_VIOLATION;
-    }
+    if (!KbIsUserVa(address)) return STATUS_ACCESS_VIOLATION;
 
     status = KbResolveProcess(pid, &process);
     if (!NT_SUCCESS(status)) return status;
@@ -189,6 +186,27 @@ NTSTATUS KbFreeMemory(HANDLE pid, UINT64 address, ULONG size)
 }
 
 /* ------------------------------------------------------------------ */
+/* Safe field read. MmCopyMemory with a virtual source probes the address
+   and converts an invalid page into an NTSTATUS. A raw dereference of a
+   KERNEL address under SEH does NOT do that: on x64 a kernel-mode page
+   fault on a non-user VA raises BugCheck 0x50, which no __except can catch.
+   Every field read below goes through this helper so the bottom layer owns
+   the fault handling instead of relying on the caller to pass valid VAs. */
+/* ------------------------------------------------------------------ */
+static NTSTATUS KbSafeReadField(const void* source, void* dest, ULONG size)
+{
+    MM_COPY_ADDRESS src;
+    SIZE_T copied = 0;
+
+    src.VirtualAddress = (PVOID)source;
+    if (!NT_SUCCESS(MmCopyMemory(dest, src, (SIZE_T)size,
+                                 MM_COPY_MEMORY_VIRTUAL, &copied))) {
+        return STATUS_ACCESS_VIOLATION;
+    }
+    return (copied == (SIZE_T)size) ? STATUS_SUCCESS : STATUS_PARTIAL_COPY;
+}
+
+/* ------------------------------------------------------------------ */
 /* Process info: PEB from EPROCESS, thread/handle counts from offsets.    */
 /* Offsets are init-time configurable to survive build drift (see doc).  */
 /* ------------------------------------------------------------------ */
@@ -243,26 +261,28 @@ NTSTATUS KbProcInfo(HANDLE pid, KB_PROC_INFO* info)
     info->peb = (UINT64)(ULONG_PTR)peb;
 
     /* ImageBaseAddress lives in the PEB (x64 offset 0x10), not in EPROCESS.
-       Reading it there is independent of the OS build. */
+       The PEB is a user-mode address owned by the target, so it can be freed
+       or replaced while we run. Read through MmCopyMemory inside the target
+       context: a torn-down PEB becomes STATUS_ACCESS_VIOLATION, not a fault.
+       SEH alone cannot be trusted on a kernel VA, so no raw deref here. */
     if (peb != NULL) {
         KeStackAttachProcess(process, &apc);
-        __try {
-            image_base = *(PVOID*)((PUCHAR)peb + 0x10);
-        } __except (EXCEPTION_EXECUTE_HANDLER) {
-            image_base = NULL;
-        }
+        status = KbSafeReadField((const UCHAR*)peb + 0x10, &image_base,
+                                 sizeof(image_base));
         KeUnstackDetachProcess(&apc);
+        if (!NT_SUCCESS(status)) image_base = NULL;
     }
     info->image_base = (UINT64)(ULONG_PTR)image_base;
 
     /* Accurate on every build: the walk uses only exported routines. */
     info->threads = KbCountProcessThreads(pid);
 
-    /* HandleCount still comes from an EPROCESS offset. Reject implausible
-       values so a build-drifted offset reports 0 instead of garbage. */
-    __try {
-        handles = *(ULONG*)((PUCHAR)process + g_offsets.handle_count);
-    } __except (EXCEPTION_EXECUTE_HANDLER) {
+    /* HandleCount still comes from an EPROCESS offset. KbProcOffsetOk bounds
+       the offset, but a wrong value for this build can still land on an
+       unmapped kernel page: MmCopyMemory turns that into an NTSTATUS instead
+       of a 0x50 bugcheck that SEH cannot contain. Sanity-cap the value too. */
+    if (!NT_SUCCESS(KbSafeReadField((const UCHAR*)process + g_offsets.handle_count,
+                                    &handles, sizeof(handles)))) {
         handles = 0;
     }
     info->handles = (handles < 0x1000000u) ? handles : 0;

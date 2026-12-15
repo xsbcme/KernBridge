@@ -60,6 +60,13 @@ public:
     bool IsSuspended(uint32_t tid) const;
     bool ThreadStart(uint32_t tid, uint64_t* start) const;
 
+    /* Kernel-space oracles for the unrestricted commands: register a block of
+       fake kernel VA and inspect calls made through KbCmdCall. */
+    bool AddKernelRegion(uint64_t base, const unsigned char* bytes, size_t size);
+    uint32_t KernelCallCount() const;
+    bool LastKernelCallTarget(uint64_t* target) const;
+    bool LastKernelCallArgs(uint64_t* args, uint32_t* argc) const;
+
 private:
     struct Region {
         uint64_t size = 0;
@@ -87,9 +94,15 @@ private:
 
     /* Worker-owned state. Only the worker thread touches these after Start. */
     std::map<uint64_t, Region> regions_;
+    std::map<uint64_t, Region> kernel_regions_;  // fake kernel VA blocks
     std::map<uint32_t, uint64_t> threads_;  // tid -> start address
     std::map<uint32_t, bool> suspended_;
-    mutable std::mutex state_mutex_;        // guards the three maps above
+    /* Last generic call, captured for E2E assertions. */
+    uint64_t last_call_target_ = 0;
+    uint64_t last_call_args_[KB_CALL_MAX_ARGS] = {};
+    uint32_t last_call_argc_ = 0;
+    uint32_t call_count_ = 0;
+    mutable std::mutex state_mutex_;        // guards the maps and call capture above
     uint64_t next_base_ = 0x0000000140000000ull;
     uint32_t next_tid_ = 4242;
     Stats stats_;

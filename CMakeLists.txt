@@ -97,7 +97,8 @@ if(KB_BUILD_TESTS AND BUILD_TESTING)
         test_client_embedding
         test_dispatch_validation
         test_write_payload
-        test_dispatch_execute)
+        test_dispatch_execute
+        test_unrestricted)
     foreach(t ${KB_TESTS})
         add_executable(${t} tests/${t}.cpp)
         # test_dispatch_execute compiles the real kernel/src/dispatch.c behind
@@ -109,7 +110,7 @@ if(KB_BUILD_TESTS AND BUILD_TESTING)
         endif()
         if(t STREQUAL "test_loader_state")
             target_link_libraries(${t} PRIVATE KernBridge::Loader)
-        elseif(t STREQUAL "test_client_embedding")
+        elseif(t STREQUAL "test_client_embedding" OR t STREQUAL "test_unrestricted")
             target_link_libraries(${t} PRIVATE KernBridge::Client)
         else()
             target_link_libraries(${t} PRIVATE KernBridge::Protocol)

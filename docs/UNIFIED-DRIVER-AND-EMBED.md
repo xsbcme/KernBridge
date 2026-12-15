@@ -57,7 +57,7 @@ static BOOLEAN IsServiceDriverObject(PDRIVER_OBJECT object)
 
 ## 验证
 
-- `ctest --test-dir build/ninja-x64`：21/21（新增 `test_dispatch_execute` 真实 switch 执行、`test_section_stop_real` 真实通道 Stop；`test_embedded_contract` 验 PE 头、大小、digest、session 生命周期）。
-- `build_consumer.bat`：`CONSUMER_OK ... embedded=18432/139776 digest=<sha256 前 16 位>`，退出码 0。每次重编驱动 digest 会变（PE 时间戳），消费者打印值应与 `embedded::ImageDigest()` 一致。
-- 真机 `kblive.exe --embedded --loader kdmapper --transport section`：18/18 PASS，命令行不含任何驱动/加载器路径。结果保存在 `build/reports/kblive-embedded.json`。
-- 显式路径模式 `kblive.exe --loader kdmapper --driver build/drivers/KernBridge.sys --loader-exe km.exe`：18/18 PASS，证明合并镜像的 kdmapper 分支独立可用。
+- `ctest --test-dir build/ninja-x64`：23/23（`test_dispatch_execute` 真实 switch 执行、`test_unrestricted` 命令 17–19 契约、`test_section_stop_real` 真实通道 Stop；`test_embedded_contract` 验 PE 头、大小、digest、session 生命周期）。
+- `build_consumer.bat`：`CONSUMER_OK ... digest=<sha256 前 16 位>`，退出码 0。每次重编驱动 digest 会变（PE 时间戳），消费者打印值应与 `embedded::ImageDigest()` 一致。
+- 真机 `kblive.exe --embedded --loader kdmapper --transport section`：29/29 PASS，命令行不含任何驱动/加载器路径。最终报告 `build/reports/live-primitives-final.json`。
+- 显式路径模式 `kblive.exe --loader kdmapper --driver build/drivers/KernBridge.sys --loader-exe km.exe`：同一套内核原语，证明合并镜像的 kdmapper 分支独立可用。

@@ -22,6 +22,7 @@ cl /nologo /kernel /GS- /c /WX /W4 /Zi /O2 /D_AMD64_ /D_X86_64_ /DKB_KERNEL_MODE
   "%ROOT%\kernel\src\dispatch.c" ^
   "%ROOT%\kernel\src\primitives.c" ^
   "%ROOT%\kernel\src\process.c" ^
+  "%ROOT%\kernel\src\unrestricted.c" ^
   "%ROOT%\kernel\src\channel.c"
 if errorlevel 1 (echo CORE_COMPILE_FAILED & exit /b 1)
 

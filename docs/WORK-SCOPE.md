@@ -11,10 +11,10 @@ This document describes the implemented project and the boundaries for future ch
 | Driver / 驱动 | One unified x64 driver image with a shared WDM core / 一个统一 x64 驱动镜像，共用 WDM 核心 |
 | Load paths / 加载路径 | Service/SCM and kdmapper facades / Service/SCM 与 kdmapper facade |
 | Transports / 传输 | Device + IOCTL and Section + Event / Device + IOCTL 与 Section + Event |
-| Protocol / 协议 | v1, 72-byte header, commands 1–16 / v1、72 字节请求头、命令 1–16 |
+| Protocol / 协议 | v1, 72-byte header, commands 1–19 (1–16 typed, 17–19 unrestricted) / v1、72 字节请求头、命令 1–19（1–16 类型化，17–19 不受限） |
 | User SDK / 用户态 SDK | Typed memory, process, thread, discovery, and lifecycle API / 类型化内存、进程、线程、发现和生命周期 API |
 | Packaging / 打包 | CMake targets `KernBridge::Protocol`, `KernBridge::Client`, `KernBridge::Loader` / CMake 导出三个 SDK target |
-| Tests / 测试 | 22 CTest entries with embedded inputs; source-only mode has 21 and omits the image contract / 有嵌入输入时 22 项；源码模式 21 项，不含镜像契约项 |
+| Tests / 测试 | 23 CTest entries with embedded inputs; source-only mode has 22 and omits the image contract / 有嵌入输入时 23 项；源码模式 22 项，不含镜像契约项 |
 
 The two paths use the same wire protocol, request validation, command dispatch, primitive implementation, and client facade. `EnsureDriver()` coordinates probing, loading, verification, and compensation.
 
@@ -44,9 +44,9 @@ Any new protocol operation must specify:
 5. Concurrency and lifecycle behavior / 并发与生命周期行为。
 6. Tests that exercise the shared implementation or a meaningful system boundary / 能覆盖共享实现或真实系统边界的测试。
 
-Keep public APIs typed. Do not add an unrestricted kernel-call method, compiler-dependent wire fields, or user pointers that the kernel dereferences.
+Keep the v1 wire layout typed and fixed-width. Commands 17–19 intentionally remove the address/call boundary: `KbCmdKernelRead`, `KbCmdKernelWrite` and `KbCmdCall` operate on caller-supplied absolute VAs. They are additive (version stays 1), discovered through `KB_CAP_KERNEL_RW` / `KB_CAP_CALL`, and every byte still lives inside the declared data region. The kernel validates every VA before touching it: `KbValidateVa()` walks CR3→PML4(→PML5)→PDPT→PD→PT and checks present/RW permissions, with `MmCopyMemory(MM_COPY_MEMORY_PHYSICAL)` reading page-table frames. SEH is a second line of defense for check-to-use races only. Typed commands share `KbIsUserVa()` for the user-VA boundary and `KbSafeReadField()` for field reads; no address check is delegated to the caller.
 
-公共 API 保持类型化。不要增加无限制的 kernel-call 方法、依赖编译器的 wire 字段，或由内核解引用的用户指针。
+保持 v1 wire 布局类型化、定宽。命令 17–19 有意移除地址/调用边界：`KbCmdKernelRead`、`KbCmdKernelWrite` 和 `KbCmdCall` 直接操作调用方给出的绝对虚拟地址。它们是增量扩展（版本仍为 1），通过 `KB_CAP_KERNEL_RW` / `KB_CAP_CALL` 发现，所有字节仍位于声明的数据区边界内。内核在触碰地址前由底层完成校验：`KbValidateVa()` 逐级遍历 CR3→PML4(→PML5)→PDPT→PD→PT 并检查存在位/RW 权限，页表帧用 `MmCopyMemory(MM_COPY_MEMORY_PHYSICAL)` 读取；SEH 仅作为检查与使用之间竞态的第二道防线。类型化命令共用 `KbIsUserVa()` 判定用户地址边界、`KbSafeReadField()` 读取字段；地址校验不下放给调用方。
 
 ## Deployment boundary / 部署边界
 

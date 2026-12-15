@@ -101,14 +101,14 @@ kdmapper 加载后可使用 `MakeSectionTransport()`；客户端 API 和协议�
 | --- | --- | --- |
 | 单元测试 | 协议 ABI、请求边界、命令路由、客户端与加载状态 | 通过；两个全局命名对象用例可能因权限跳过 |
 | Section 集成 | 真实 Section/Event 工作线程、Stop、退出与重连 | 通过 |
-| Mock E2E | 畸形请求、状态链与读回校验 | 通过 |
-| 实机 E2E | Service + IOCTL、kdmapper + Section 与真实内核原语 | 需要专用提权主机，尚未完成 |
+| Mock E2E | 畸形请求、状态链、读回校验与内核 VA/通用调用 | 通过 |
+| 实机 E2E | kdmapper + Section、真实内核原语与无效地址拦截 | 已跑通：29/29 PASS；Service + IOCTL 被主机签名策略挡下 |
 
-2026 年 12 月 15 日，本地 22 项 CTest 结果为 20 项通过、2 项权限相关跳过、0 项失败。详见[测试覆盖评估](docs/TEST-COVERAGE.md)及[实机 E2E 记录](docs/LIVE-E2E-2026-12-15.md)。
+本地 23 项 CTest 全部通过（0 失败，0 跳过），Mock E2E 27/27 PASS；kdmapper + Section 实机 29/29 PASS、无新增 minidump。详见[测试覆盖评估](docs/TEST-COVERAGE.md)及[实机 E2E 记录](docs/LIVE-E2E-2026-12-15.md)。
 
 ## 范围与安全边界
 
-KernBridge 将进程、内存和线程操作限制在明确的协议命令与输入边界内，不提供通用 kernel-call 接口或任意地址解引用。Service/IOCTL 和 kdmapper/Section 都是项目支持的核心路径；签名策略、外部加载器来源和生产部署审批由部署环境决定。
+KernBridge 提供类型化的进程/内存/线程命令（1–16）与不受限的内核访问扩展（17–19）：任意虚拟地址读写与通用内核函数调用。所有命令共用 72 字节请求头，输入输出仍在数据区边界内校验。无效地址在触碰内存前由底层拦截：`KbIsUserVa()` 统一用户态地址边界，`KbValidateVa()` 逐级遍历页表校验映射与权限，`KbSafeReadField()` 经 `MmCopyMemory` 读取字段；SEH 只作第二道防线，故障通过 NTSTATUS / KB_CALL_RESULT 返回，不会 bugcheck，也不会把校验责任留给调用端。Service/IOCTL 和 kdmapper/Section 都是项目支持的核心路径；签名策略、外部加载器来源和生产部署审批由部署环境决定。
 
 仅在你拥有或明确获准测试的系统和进程上使用本项目。更多信息见[项目范围](docs/WORK-SCOPE.md)与[双加载架构](docs/DUAL-LOAD-ARCHITECTURE.md)。
 

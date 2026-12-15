@@ -12,7 +12,7 @@ The shared header contains only fixed-width wire data. It does not include Windo
 
 Applications include include/kernbridge/client.hpp. The public class uses a private implementation object, so Win32 handles and DeviceIoControl details stay in client/. Keep application adapters above this facade and keep application-specific business logic outside KernBridge.
 
-The facade exposes connection lifecycle, version negotiation, memory, process, thread, discovery, and stop operations through typed methods. Adding a typed primitive requires its own request/response contract, input limits, error behavior, authorization model, and tests; avoid exposing a generic command or kernel-call method.
+The facade exposes connection lifecycle, version negotiation, memory, process, thread, discovery, and stop operations through typed methods, plus the unrestricted kernel-access methods (`KernelRead`, `KernelWrite`, `CallKernel`) gated by `KB_CAP_KERNEL_RW` / `KB_CAP_CALL`. Adding a primitive requires its own request/response contract, input limits, error behavior, and tests. All wire structs stay fixed-width; no user pointer is dereferenced by the kernel. Address validation is owned by the kernel: `KbIsUserVa()` bounds typed commands, `KbValidateVa()` walks the page tables for commands 17–19, and `KbSafeReadField()` reads process fields through `MmCopyMemory`. SEH is only the second line of defense for check-to-use races.
 
 ### driver/ and kernel/
 
@@ -34,7 +34,8 @@ The current architecture supports both Service/IOCTL and kdmapper/Section operat
 - The IOCTL transport uses the driver's buffered system buffer; the Section transport uses a named shared section and events.
 - Input and output sizes are checked before accessing buffers.
 - The Section worker serializes requests; IOCTL dispatch reaches the same core through the Service device path.
-- Do not expose a generic kernel-call, arbitrary-address, or arbitrary-process interface.
+- Commands 17–19 deliberately expose arbitrary-address and generic-call primitives; keep them additive, bounds-checked, and validated by `KbValidateVa()` before any memory access.
+- Invalid addresses never propagate to callers as responsibility: typed commands use `KbIsUserVa()`, field reads use `KbSafeReadField()`, and `KbCoreDispatch()` rejects NULL data views with a written-back status. SEH covers only check-to-use races.
 - A future operation must state its authorization model, bounds, failure behavior, and concurrency semantics before code is added.
 
 Process, memory, and thread operations are part of the current product surface. They remain security-sensitive, bounded, typed operations governed by the protocol, driver ACL, target OS policy, and the deployment environment.

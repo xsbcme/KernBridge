@@ -228,7 +228,10 @@ NTSTATUS KbModuleEnum(HANDLE pid, void* output, ULONG capacity, ULONG* used)
                 region_end = (ULONG_PTR)next_mbi.BaseAddress + next_mbi.RegionSize;
                 scan = region_end;
             }
-            entry.size = region_end - (ULONG_PTR)mbi.AllocationBase;
+            /* Guard against a corrupt region whose end precedes its base:
+               an unsigned subtraction would wrap into a huge module size. */
+            entry.size = (region_end > (ULONG_PTR)mbi.AllocationBase)
+                       ? region_end - (ULONG_PTR)mbi.AllocationBase : 0;
 
             if (count >= limit) { status = STATUS_BUFFER_TOO_SMALL; break; }
             RtlCopyMemory(buf + count * (ULONG)sizeof(KB_MODULE_ENTRY),
@@ -543,7 +546,10 @@ NTSTATUS KbCreateThread(HANDLE pid, UINT64 start, UINT64 arg, ULONG flags, HANDL
     NTSTATUS status;
     BOOLEAN suspended = (flags & 1) != 0;   /* bit0 maps to CreateSuspended */
 
-    if (tid_out == NULL || start == 0) return STATUS_INVALID_PARAMETER;
+    /* RtlCreateUserThread enters the new thread with the start address in
+       user mode. A kernel-range or zero start cannot be a valid entry point;
+       reject it here instead of letting the target thread fault later. */
+    if (tid_out == NULL || !KbIsUserVa(start)) return STATUS_INVALID_PARAMETER;
     status = ResolveProcess(pid, &process);
     if (!NT_SUCCESS(status)) return status;
 

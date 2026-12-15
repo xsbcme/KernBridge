@@ -57,26 +57,34 @@ typedef unsigned long      size_t_kb;
 #define KB_DATA_OFFSET     0x1000u
 #define KB_MAX_DATA_SIZE   (KB_SHM_SIZE - KB_DATA_OFFSET)
 
-/* Wire commands. Fixed 1..16: one command maps to one kernel primitive.
-   Changing a value or adding a compatibility command bumps protocol version. */
+/* Wire commands. 1..16 are the original typed command set; 17..19 are the
+   unrestricted kernel-access extensions. IDs are fixed: an older driver sees
+   a command above KbCmdMax and rejects it as INVALID_DEVICE_REQUEST, while an
+   older client never emits these IDs, so mixing builds fails closed. Adding
+   an ID does not change the header layout or the version, which stays 1. */
 enum {
-    KbCmdNone       = 0,
-    KbCmdPing       = 1,
-    KbCmdVersion    = 2,
-    KbCmdRead       = 3,   /* p0=pid p1=address p2=size            -> out=data */
-    KbCmdWrite      = 4,   /* p0=pid p1=address p2=size            <- in=data  */
-    KbCmdQuery      = 5,   /* p0=pid p1=address                    -> out=KB_REGION_INFO */
-    KbCmdProtect    = 6,   /* p0=pid p1=address p2=size p3=prot    -> p3=old_prot */
-    KbCmdAlloc      = 7,   /* p0=pid p1=size p2=prot               -> p1=base */
-    KbCmdFree       = 8,   /* p0=pid p1=address p2=size */
-    KbCmdThread     = 9,   /* p0=pid p1=start p2=arg p3=flags      -> p3=tid */
-    KbCmdProcInfo   = 10,  /* p0=pid                               -> out=KB_PROC_INFO */
-    KbCmdModuleEnum = 11,  /* p0=pid                               -> out=KB_MODULE_ENTRY[] */
-    KbCmdThreadEnum = 12,  /* p0=pid                               -> out=KB_THREAD_ENTRY[] */
-    KbCmdGetContext = 13,  /* p0=pid p1=tid                        -> out=KB_CONTEXT_VIEW */
-    KbCmdSuspend    = 14,  /* p0=pid p1=tid */
-    KbCmdResume     = 15,  /* p0=pid p1=tid */
-    KbCmdStop       = 16   /* worker thread shuts down and releases resources */
+    KbCmdNone        = 0,
+    KbCmdPing        = 1,
+    KbCmdVersion     = 2,
+    KbCmdRead        = 3,   /* p0=pid p1=address p2=size            -> out=data */
+    KbCmdWrite       = 4,   /* p0=pid p1=address p2=size            <- in=data  */
+    KbCmdQuery       = 5,   /* p0=pid p1=address                    -> out=KB_REGION_INFO */
+    KbCmdProtect     = 6,   /* p0=pid p1=address p2=size p3=prot    -> p3=old_prot */
+    KbCmdAlloc       = 7,   /* p0=pid p1=size p2=prot               -> p1=base */
+    KbCmdFree        = 8,   /* p0=pid p1=address p2=size */
+    KbCmdThread      = 9,   /* p0=pid p1=start p2=arg p3=flags      -> p3=tid */
+    KbCmdProcInfo    = 10,  /* p0=pid                               -> out=KB_PROC_INFO */
+    KbCmdModuleEnum  = 11,  /* p0=pid                               -> out=KB_MODULE_ENTRY[] */
+    KbCmdThreadEnum  = 12,  /* p0=pid                               -> out=KB_THREAD_ENTRY[] */
+    KbCmdGetContext  = 13,  /* p0=pid p1=tid                        -> out=KB_CONTEXT_VIEW */
+    KbCmdSuspend     = 14,  /* p0=pid p1=tid */
+    KbCmdResume      = 15,  /* p0=pid p1=tid */
+    KbCmdStop        = 16,  /* worker thread shuts down and releases resources */
+    /* Unrestricted extensions: no pid, arbitrary virtual address. */
+    KbCmdKernelRead  = 17,  /* p0=address p2=size   -> out=data (user or kernel VA) */
+    KbCmdKernelWrite = 18,  /* p0=address p2=size   <- in=data  (user or kernel VA) */
+    KbCmdCall        = 19,  /* in=data=KB_CALL_ARGS -> out=data=KB_CALL_RESULT */
+    KbCmdMax         = 19
 };
 
 #pragma pack(push, 8)
@@ -163,10 +171,35 @@ typedef struct KB_CONTEXT_VIEW {
 #pragma pack(pop)
 
 /* Capability bitset returned by KbCmdVersion. */
-#define KB_CAP_MEMORY   0x00000001u
-#define KB_CAP_PROCESS  0x00000002u
-#define KB_CAP_THREAD   0x00000004u
-#define KB_CAP_SECTION  0x00000008u
+#define KB_CAP_MEMORY     0x00000001u
+#define KB_CAP_PROCESS    0x00000002u
+#define KB_CAP_THREAD     0x00000004u
+#define KB_CAP_SECTION    0x00000008u
+/* Unrestricted kernel VA access and generic function call. A v1 client that
+   only knows 0x1..0x8 keeps working; these bits let a new client discover the
+   extended command set before sending it. */
+#define KB_CAP_KERNEL_RW  0x00000010u
+#define KB_CAP_CALL       0x00000020u
+
+/* Generic kernel call. The call target and every argument are opaque 64-bit
+   values; the kernel reinterpret-casts target to a function pointer of the
+   chosen arity and invokes it at PASSIVE_LEVEL. The wire carries a fixed array
+   so the layout never depends on the compiler's calling convention. */
+#define KB_CALL_MAX_ARGS 8u
+#pragma pack(push, 8)
+typedef struct KB_CALL_ARGS {
+    uint64_t target;                    /* absolute kernel-mode VA to call */
+    uint32_t argc;                      /* entries used in arg[], 0..KB_CALL_MAX_ARGS */
+    uint32_t reserved0;
+    uint64_t arg[KB_CALL_MAX_ARGS];
+} KB_CALL_ARGS;
+
+typedef struct KB_CALL_RESULT {
+    uint64_t return_value;              /* value returned by the target */
+    int32_t  exception_code;            /* 0, or the SEH code if the call faulted */
+    uint32_t reserved0;
+} KB_CALL_RESULT;
+#pragma pack(pop)
 
 #if defined(__cplusplus)
 static_assert(sizeof(KB_HEADER) == 72, "KB_HEADER must be 72 bytes");
@@ -186,6 +219,9 @@ static_assert(sizeof(KERNBRIDGE_PING) == 8, "ping layout");
 static_assert(sizeof(KB_PROC_INFO) == 32, "proc info layout");
 static_assert(sizeof(KB_REGION_INFO) == 40, "region info layout");
 static_assert(sizeof(KB_CONTEXT_VIEW) == 160, "context view layout");
+static_assert(sizeof(KB_CALL_ARGS) == 80, "call args layout");
+static_assert(sizeof(KB_CALL_RESULT) == 16, "call result layout");
+static_assert(KB_CALL_MAX_ARGS == 8, "call arity fixed on the wire");
 #else
 /* C compile-time asserts via negative-size typedef; works on WDK's C mode. */
 typedef char kb_assert_header_72[(sizeof(KB_HEADER) == 72) ? 1 : -1];
@@ -193,6 +229,8 @@ typedef char kb_assert_header_cmd[(offsetof(KB_HEADER, cmd) == 8) ? 1 : -1];
 typedef char kb_assert_header_data[(offsetof(KB_HEADER, p0) == 32) ? 1 : -1];
 typedef char kb_assert_version_16[(sizeof(KERNBRIDGE_VERSION_INFO) == 16) ? 1 : -1];
 typedef char kb_assert_ping_8[(sizeof(KERNBRIDGE_PING) == 8) ? 1 : -1];
+typedef char kb_assert_call_args_80[(sizeof(KB_CALL_ARGS) == 80) ? 1 : -1];
+typedef char kb_assert_call_result_16[(sizeof(KB_CALL_RESULT) == 16) ? 1 : -1];
 #endif
 
 /* ------------------------------------------------------------------ *
@@ -216,8 +254,8 @@ static __inline int32_t KbValidateRequest(const KB_HEADER* h, uint32_t data_capa
     if (h == 0) return KB_STATUS_INVALID_PARAMETER;
     if (h->magic != KERNBRIDGE_PROTOCOL_MAGIC) return KB_STATUS_INVALID_DEVICE_REQUEST;
     if (h->version != KERNBRIDGE_PROTOCOL_VERSION) return KB_STATUS_REVISION_MISMATCH;
-    /* KbCmdNone is not a command; nothing above KbCmdStop is defined. */
-    if (h->cmd == KbCmdNone || h->cmd > KbCmdStop) return KB_STATUS_INVALID_DEVICE_REQUEST;
+    /* KbCmdNone is not a command; nothing above KbCmdMax is defined. */
+    if (h->cmd == KbCmdNone || h->cmd > KbCmdMax) return KB_STATUS_INVALID_DEVICE_REQUEST;
 
     /* Sizes are byte counts. A 64-bit field that does not fit in 32 bits can
        never be valid, and anything past the data region would make the
@@ -269,6 +307,29 @@ static __inline int32_t KbValidateRequest(const KB_HEADER* h, uint32_t data_capa
         if (h->p2 > 0xFFFFFFFFull) return KB_STATUS_INVALID_PARAMETER;
         break;
 
+    /* Unrestricted VA access: no pid, but every byte still lives inside the
+       declared data region. Keeping these bounds is what prevents a wild
+       in_size/out_capacity from turning the call into a kernel over-read. */
+    case KbCmdKernelRead:
+        if (h->p0 == 0) return KB_STATUS_INVALID_PARAMETER;
+        if (h->p2 == 0 || h->p2 > data_capacity) return KB_STATUS_BUFFER_TOO_SMALL;
+        if (h->out_capacity < h->p2) return KB_STATUS_BUFFER_TOO_SMALL;
+        break;
+
+    case KbCmdKernelWrite:
+        if (h->p0 == 0) return KB_STATUS_INVALID_PARAMETER;
+        if (h->p2 == 0 || h->p2 > data_capacity) return KB_STATUS_BUFFER_TOO_SMALL;
+        if (h->in_size < h->p2) return KB_STATUS_BUFFER_TOO_SMALL;
+        break;
+
+    /* Both KB_CALL_ARGS (in) and KB_CALL_RESULT (out) share the data region.
+       Requiring each declared size separately means the kernel never reads
+       arguments the caller did not send, nor writes past the caller's view. */
+    case KbCmdCall:
+        if (h->in_size < sizeof(KB_CALL_ARGS)) return KB_STATUS_BUFFER_TOO_SMALL;
+        if (h->out_capacity < sizeof(KB_CALL_RESULT)) return KB_STATUS_BUFFER_TOO_SMALL;
+        break;
+
     default:
         break;
     }
@@ -276,13 +337,25 @@ static __inline int32_t KbValidateRequest(const KB_HEADER* h, uint32_t data_capa
 }
 
 /* True when the data region carries request payload, i.e. must not be
-   zeroed before dispatch. KbCmdWrite is the only such command today. */
+   zeroed before dispatch. Write/KernelWrite carry raw bytes; Call carries
+   KB_CALL_ARGS. Zeroing any of these would destroy the caller's input. */
 static __inline int KbCmdUsesDataRegionAsInput(uint32_t cmd)
 {
-    return cmd == KbCmdWrite;
+    return cmd == KbCmdWrite || cmd == KbCmdKernelWrite || cmd == KbCmdCall;
 }
 
 /* Hard caps on walk-based enumeration. A target process can corrupt its own
    PEB LDR chain or thread list; without a cap the kernel loop never ends. */
 #define KB_MAX_MODULE_ENTRIES 1024u
 #define KB_MAX_THREAD_ENTRIES 4096u
+
+/* Highest user-mode VA on x64 with 4-level paging. Typed memory and thread
+   primitives accept only addresses below this; kernel addresses belong to the
+   unrestricted commands. One definition shared by kernel and tests, so a
+   primitive cannot end up with a looser bound than the one its sibling uses. */
+#define KB_USER_VA_LIMIT 0x00007FFFFFFFFFFFULL
+
+static __inline int KbIsUserVa(uint64_t va)
+{
+    return va != 0 && va < KB_USER_VA_LIMIT;
+}

@@ -31,6 +31,7 @@ struct Record {
 static Record read_rec, write_rec, query_rec, protect_rec, alloc_rec, free_rec;
 static Record procinfo_rec, module_rec, threadenum_rec, ctx_rec;
 static Record suspend_rec, resume_rec, createthread_rec;
+static Record kernelread_rec, kernelwrite_rec, call_rec;
 
 static unsigned char memory[4096];
 static const uint64_t kAllocBase = 0x0000000070000000ull;
@@ -43,6 +44,7 @@ static void Reset() {
     procinfo_rec = Record{}; module_rec = Record{}; threadenum_rec = Record{};
     ctx_rec = Record{}; suspend_rec = Record{}; resume_rec = Record{};
     createthread_rec = Record{};
+    kernelread_rec = Record{}; kernelwrite_rec = Record{}; call_rec = Record{};
     std::memset(memory, 0, sizeof(memory));
     forced = STATUS_SUCCESS;
 }
@@ -183,6 +185,44 @@ NTSTATUS KbCreateThread(HANDLE pid, UINT64 start, UINT64 arg, ULONG flags,
     return STATUS_SUCCESS;
 }
 
+NTSTATUS KbKernelRead(UINT64 address, void* output, ULONG size, ULONG* bytes_done) {
+    ++stub::kernelread_rec.calls;
+    stub::kernelread_rec.p0 = address;
+    stub::kernelread_rec.size = size;
+    if (stub::forced != STATUS_SUCCESS) return stub::forced;
+    std::memset(output, 0x7E, size);
+    if (bytes_done) *bytes_done = size;
+    return STATUS_SUCCESS;
+}
+
+NTSTATUS KbKernelWrite(UINT64 address, const void* input, ULONG size, ULONG* bytes_done) {
+    ++stub::kernelwrite_rec.calls;
+    stub::kernelwrite_rec.p0 = address;
+    stub::kernelwrite_rec.size = size;
+    stub::kernelwrite_rec.last_payload.assign(
+        static_cast<const unsigned char*>(input),
+        static_cast<const unsigned char*>(input) + size);
+    if (stub::forced != STATUS_SUCCESS) return stub::forced;
+    if (bytes_done) *bytes_done = size;
+    return STATUS_SUCCESS;
+}
+
+NTSTATUS KbCallKernel(const KB_CALL_ARGS* args, KB_CALL_RESULT* result) {
+    ++stub::call_rec.calls;
+    stub::call_rec.p0 = args->target;
+    stub::call_rec.size = args->argc;
+    stub::call_rec.last_payload.assign(
+        reinterpret_cast<const unsigned char*>(args->arg),
+        reinterpret_cast<const unsigned char*>(args->arg) + KB_CALL_MAX_ARGS);
+    if (stub::forced != STATUS_SUCCESS) return stub::forced;
+    result->return_value = 0xABCDEF0123456789ull;
+    result->exception_code = 0;
+    /* Echo argc back through a known result slot so the test can prove the
+       data region was not zeroed before the call (args survived dispatch). */
+    result->reserved0 = args->argc;
+    return STATUS_SUCCESS;
+}
+
 /* Compile the production switch as-is. core.h is reachable via kernel/include. */
 #include "../../kernel/src/dispatch.c"
 
@@ -225,6 +265,31 @@ int main() {
         KB_CHECK(Call(&h, data) == STATUS_DEVICE_NOT_READY);
         KB_CHECK_EQ(stub::read_rec.calls + stub::write_rec.calls, 0u);
         g_core.ready = 1;
+    }
+
+    /* 0b. NULL data region with a command that declares in/out bytes must be
+          rejected before any primitive writes through the NULL buf. This is a
+          kernel-mode write to address 0 if the guard is missing. */
+    {
+        stub::Reset();
+        KB_HEADER h = Make(KbCmdVersion);
+        h.out_capacity = sizeof(KERNBRIDGE_VERSION_INFO);
+        KB_CHECK(KbCoreDispatch(&g_core, &h, nullptr, kCap, nullptr)
+                 == STATUS_INVALID_PARAMETER);
+        KB_CHECK_EQ(h.status, static_cast<int32_t>(STATUS_INVALID_PARAMETER));
+
+        KB_HEADER w = Make(KbCmdWrite);
+        w.p0 = 1; w.p1 = 0x1000; w.p2 = 16; w.in_size = 16;
+        KB_CHECK(KbCoreDispatch(&g_core, &w, nullptr, kCap, nullptr)
+                 == STATUS_INVALID_PARAMETER);
+        KB_CHECK_EQ(stub::write_rec.calls, 0u);
+
+        /* A pure header-only command (Ping) needs no data region and must
+           still succeed with a NULL buf. */
+        KB_HEADER p = Make(KbCmdPing);
+        p.p0 = 7;
+        KB_CHECK(KbCoreDispatch(&g_core, &p, nullptr, 0, nullptr) == STATUS_SUCCESS);
+        KB_CHECK_EQ(p.p0, 7ull);
     }
 
     /* 1. Ping: p0 round-trips, no primitive runs. */
@@ -424,6 +489,71 @@ int main() {
         KB_CHECK_EQ(data[0], 0xA5u);
     }
 
-    std::puts("test_dispatch_execute: PASS (real dispatch.c, 16 commands routed)");
+    /* 15. KernelRead: absolute VA out of p0, no pid, data region filled. */
+    {
+        stub::Reset();
+        KB_HEADER h = Make(KbCmdKernelRead);
+        h.p0 = 0xFFFFF80001234567ull; h.p2 = 32; h.out_capacity = 32;
+        KB_CHECK(Call(&h, data) == STATUS_SUCCESS);
+        KB_CHECK_EQ(stub::kernelread_rec.calls, 1u);
+        KB_CHECK_EQ(stub::kernelread_rec.p0, 0xFFFFF80001234567ull);
+        KB_CHECK_EQ(stub::kernelread_rec.size, 32u);
+        for (int i = 0; i < 32; ++i) KB_CHECK_EQ(data[i], 0x7Eu);
+        KB_CHECK_EQ(h.out_size, 32u);
+    }
+
+    /* 16. KernelWrite: preamble must NOT zero the payload, VA routed raw. */
+    {
+        stub::Reset();
+        unsigned char pattern[32];
+        for (int i = 0; i < 32; ++i) pattern[i] = static_cast<unsigned char>(0xF0u + i);
+        std::memcpy(data, pattern, sizeof(pattern));
+        KB_HEADER h = Make(KbCmdKernelWrite);
+        h.p0 = 0xFFFFF80001234567ull; h.p2 = 32; h.in_size = 32; h.out_capacity = 32;
+        KB_CHECK(Call(&h, data) == STATUS_SUCCESS);
+        KB_CHECK_EQ(stub::kernelwrite_rec.calls, 1u);
+        KB_CHECK_EQ(stub::kernelwrite_rec.p0, 0xFFFFF80001234567ull);
+        KB_CHECK(stub::kernelwrite_rec.last_payload.size() == 32);
+        for (int i = 0; i < 32; ++i)
+            KB_CHECK_EQ(stub::kernelwrite_rec.last_payload[i], pattern[i]);
+    }
+
+    /* 17. Call: KB_CALL_ARGS survives the preamble, KB_CALL_RESULT is written
+          back into the same data region with the exact struct size. */
+    {
+        stub::Reset();
+        KB_CALL_ARGS args{};
+        args.target = 0xFFFFF80001234000ull;
+        args.argc = 3;
+        args.arg[0] = 11; args.arg[1] = 22; args.arg[2] = 33;
+        std::memcpy(data, &args, sizeof(args));
+        KB_HEADER h = Make(KbCmdCall);
+        h.in_size = sizeof(args); h.out_capacity = sizeof(KB_CALL_RESULT);
+        KB_CHECK(Call(&h, data) == STATUS_SUCCESS);
+        KB_CHECK_EQ(stub::call_rec.calls, 1u);
+        KB_CHECK_EQ(stub::call_rec.p0, args.target);
+        KB_CHECK_EQ(stub::call_rec.size, 3u);
+        /* argc survived: the stub echoed it through reserved0. */
+        KB_CALL_RESULT result{};
+        std::memcpy(&result, data, sizeof(result));
+        KB_CHECK_EQ(result.return_value, 0xABCDEF0123456789ull);
+        KB_CHECK_EQ(result.exception_code, 0);
+        KB_CHECK_EQ(result.reserved0, 3u);
+        KB_CHECK_EQ(h.out_size, static_cast<uint32_t>(sizeof(KB_CALL_RESULT)));
+    }
+
+    /* 18. A rejected kernel-write request never reaches the primitive and
+          does not clear the caller's data region. */
+    {
+        stub::Reset();
+        std::memset(data, 0xA5, kCap);
+        KB_HEADER h = Make(KbCmdKernelWrite);
+        h.p0 = 0x1000; h.p2 = kCap + 1; h.in_size = kCap + 1;
+        KB_CHECK(Call(&h, data) == STATUS_BUFFER_TOO_SMALL);
+        KB_CHECK_EQ(stub::kernelwrite_rec.calls, 0u);
+        KB_CHECK_EQ(data[0], 0xA5u);
+    }
+
+    std::puts("test_dispatch_execute: PASS (real dispatch.c, 19 commands routed)");
     return 0;
 }

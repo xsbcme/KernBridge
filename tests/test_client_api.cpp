@@ -56,6 +56,16 @@ public:
         case KbCmdThreadEnum:
             reply->out_size = 3 * sizeof(KB_THREAD_ENTRY);
             break;
+        case KbCmdCall: {
+            reply->out_size = sizeof(KB_CALL_RESULT);
+            KB_CALL_ARGS sent{};
+            if (capacity >= sizeof(sent)) std::memcpy(&sent, data, sizeof(sent));
+            KB_CALL_RESULT result{};
+            result.return_value = sent.arg[0] + sent.arg[1];
+            result.reserved0 = sent.argc;
+            if (capacity >= sizeof(result)) std::memcpy(data, &result, sizeof(result));
+            break;
+        }
         default:
             reply->out_size = 0;
             break;
@@ -144,6 +154,42 @@ int main() {
     uint32_t tid = 0;
     KB_CHECK(client.CreateThread(100, 0x4000, 0x123, 0, &tid, &error));
     KB_CHECK(rec->last.cmd == KbCmdThread);
+
+    /* Unrestricted kernel access: address in p0, no pid in p0. */
+    KB_CHECK(client.KernelRead(0xFFFFF80001234567ull, buffer, sizeof(buffer), &error));
+    KB_CHECK(rec->last.cmd == KbCmdKernelRead);
+    KB_CHECK(rec->last.p0 == 0xFFFFF80001234567ull);
+    KB_CHECK(rec->last.p2 == sizeof(buffer));
+    KB_CHECK(rec->last.out_capacity == sizeof(buffer));
+
+    KB_CHECK(client.KernelWrite(0xFFFFF80001234567ull, payload, sizeof(payload), &error));
+    KB_CHECK(rec->last.cmd == KbCmdKernelWrite);
+    KB_CHECK(rec->last.p0 == 0xFFFFF80001234567ull);
+    KB_CHECK(rec->last.in_size == sizeof(payload));
+
+    uint64_t ret = 0;
+    int32_t exception = -1;
+    const uint64_t args[2] = {20, 22};
+    KB_CHECK(client.CallKernel(0xFFFFF80001234000ull, args, 2, &ret, &exception, &error));
+    KB_CHECK(rec->last.cmd == KbCmdCall);
+    KB_CHECK(ret == 42);
+    KB_CHECK(exception == 0);
+    KB_CHECK(rec->last.in_size == sizeof(KB_CALL_ARGS));
+    KB_CHECK(rec->last.out_capacity == sizeof(KB_CALL_RESULT));
+    KB_CALL_ARGS sent{};
+    if (rec->last_data.size() >= sizeof(sent)) {
+        std::memcpy(&sent, rec->last_data.data(), sizeof(sent));
+    }
+    KB_CHECK(sent.target == 0xFFFFF80001234000ull);
+    KB_CHECK(sent.argc == 2);
+    KB_CHECK(sent.arg[0] == 20 && sent.arg[1] == 22);
+
+    /* Facade argument guards. */
+    KB_CHECK(!client.CallKernel(0x1000, args, KB_CALL_MAX_ARGS + 1, &ret, &exception, &error));
+    KB_CHECK(!client.CallKernel(0x1000, nullptr, 1, &ret, &exception, &error));
+    KB_CHECK(!client.CallKernel(0, nullptr, 0, &ret, &exception, &error));
+    KB_CHECK(!client.KernelRead(0x1000, nullptr, 8, &error));
+    KB_CHECK(!client.KernelWrite(0x1000, nullptr, 8, &error));
 
     KB_CHECK(client.Stop(&error));
     KB_CHECK(rec->last.cmd == KbCmdStop);

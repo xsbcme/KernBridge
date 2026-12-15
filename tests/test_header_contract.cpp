@@ -43,6 +43,10 @@ int main() {
     KB_CHECK(KbCmdSuspend == 14);
     KB_CHECK(KbCmdResume == 15);
     KB_CHECK(KbCmdStop == 16);
+    KB_CHECK(KbCmdKernelRead == 17);
+    KB_CHECK(KbCmdKernelWrite == 18);
+    KB_CHECK(KbCmdCall == 19);
+    KB_CHECK(KbCmdMax == 19);
 
     KB_HEADER h = MakeHeader(KbCmdRead, 0, 128);
     KB_CHECK(h.magic == KERNBRIDGE_PROTOCOL_MAGIC);
@@ -60,6 +64,9 @@ int main() {
     KB_CHECK((KB_CAP_MEMORY & KB_CAP_PROCESS) == 0);
     KB_CHECK((KB_CAP_PROCESS & KB_CAP_THREAD) == 0);
     KB_CHECK((KB_CAP_THREAD & KB_CAP_SECTION) == 0);
+    KB_CHECK((KB_CAP_KERNEL_RW & KB_CAP_CALL) == 0);
+    KB_CHECK((KB_CAP_KERNEL_RW & 0xFu) == 0);
+    KB_CHECK((KB_CAP_CALL & 0xFu) == 0);
 
     std::puts("test_header_contract: PASS");
     return 0;

@@ -38,6 +38,7 @@ typedef intptr_t INT_PTR;
 #define NT_SUCCESS(Status)          (((NTSTATUS)(Status)) >= 0)
 
 #define RtlZeroMemory(p, n) memset((p), 0, (n))
+#define RtlCopyMemory(d, s, n) memcpy((d), (s), (n))
 
 /* core.h embeds a KEVENT by value; dispatch.c only reads core->ready, so a
    trivial placeholder is enough to compile the struct layout. */
