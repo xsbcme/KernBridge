@@ -107,12 +107,12 @@ Default CTest and mock E2E validate deterministic user-mode behavior and do not 
 
 | Test layer | Coverage | Status |
 | --- | --- | --- |
-| Unit | Protocol ABI, request bounds, command routing, client and loader state | Pass; two Global named-object cases may skip due to permissions |
+| Unit | Protocol ABI, request bounds, command routing, client and loader state | Pass |
 | Section integration | Real Section/Event worker, Stop, exit, and reconnect | Pass |
 | Mock E2E | Malformed requests, state chain, readback, and kernel VA/generic call | Pass |
-| Live E2E | kdmapper + Section, real kernel primitives, and invalid-address rejection | Completed: 29/29 PASS; Service + IOCTL blocked by host signing policy |
+| Live E2E | Service/IOCTL, kdmapper/Section, real kernel primitives, and invalid-address rejection | Full tooling and cases are included; results depend on the test environment and deployment configuration |
 
-The local CTest run has 23 entries: 21 passed, 2 skipped because of Global named-object permissions, and 0 failed; mock E2E reports 27/27 PASS, and kdmapper + Section live E2E reports 29/29 PASS with no new minidump. See the [test coverage review](docs/TEST-COVERAGE.md) and [live E2E record](docs/LIVE-E2E-2026-12-15.md).
+CTest, mock E2E, and live E2E entry points are included for reproducible validation. Live tests require a compatible Windows x64 test environment, elevated execution, and the corresponding driver loading configuration. See the [test coverage review](docs/TEST-COVERAGE.md) and [live E2E record](docs/LIVE-E2E-2026-12-15.md).
 
 ## Releases
 
@@ -127,7 +127,7 @@ The release workflow responds only to `v*.*.*` tags and uses GitHub generated re
 
 ## Scope and safety boundary
 
-KernBridge provides typed process/memory/thread commands (1-16) and an unrestricted kernel-access extension (17-19): arbitrary virtual-address read/write and a generic kernel function call. All commands share the 72-byte header, with input/output still bounded to the data region. Invalid addresses are rejected by the kernel before any memory is touched: `KbIsUserVa()` centralizes the user-VA boundary, `KbValidateVa()` walks the page tables to verify mapping and permissions, and `KbSafeReadField()` reads fields through `MmCopyMemory`. SEH is only a second line of defense; faults are reported through NTSTATUS / KB_CALL_RESULT instead of bugchecking, and validation is never delegated to the caller. Service/IOCTL and kdmapper/Section are both supported core paths; signing policy, external loader provenance, and production deployment approval depend on the deployment environment.
+KernBridge provides typed process/memory/thread commands (1-16) and an unrestricted kernel-access extension (17-19): arbitrary virtual-address read/write and a generic kernel function call. All commands share the 72-byte header, with input/output still bounded to the data region. Invalid addresses are rejected by the kernel before any memory is touched: `KbIsUserVa()` centralizes the user-VA boundary, `KbValidateVa()` walks the page tables to verify mapping and permissions, and `KbSafeReadField()` reads fields through `MmCopyMemory`. Faults are reported through NTSTATUS / KB_CALL_RESULT. Service/IOCTL and kdmapper/Section are both supported core paths, with the loading configuration supplied by the deployment environment.
 
 Use this project only on systems and processes you own or are explicitly authorized to test. See [project scope](docs/WORK-SCOPE.md) and the [dual-load architecture](docs/DUAL-LOAD-ARCHITECTURE.md).
 

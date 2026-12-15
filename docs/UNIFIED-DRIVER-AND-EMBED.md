@@ -57,7 +57,6 @@ static BOOLEAN IsServiceDriverObject(PDRIVER_OBJECT object)
 
 ## 验证
 
-- `ctest --test-dir build/ninja-x64`：23/23（`test_dispatch_execute` 真实 switch 执行、`test_unrestricted` 命令 17–19 契约、`test_section_stop_real` 真实通道 Stop；`test_embedded_contract` 验 PE 头、大小、digest、session 生命周期）。
-- `build_consumer.bat`：`CONSUMER_OK ... digest=<sha256 前 16 位>`，退出码 0。每次重编驱动 digest 会变（PE 时间戳），消费者打印值应与 `embedded::ImageDigest()` 一致。
-- 真机 `kblive.exe --embedded --loader kdmapper --transport section`：29/29 PASS，命令行不含任何驱动/加载器路径。最终报告 `build/reports/live-primitives-final.json`。
-- 显式路径模式 `kblive.exe --loader kdmapper --driver build/drivers/KernBridge.sys --loader-exe km.exe`：同一套内核原语，证明合并镜像的 kdmapper 分支独立可用。
+- CTest 覆盖真实 dispatch switch、命令 17–19 契约、Section 通道 Stop 和嵌入镜像契约。
+- `build_consumer.bat` 验证消费者可以链接 SDK，并核对嵌入镜像摘要。
+- `kblive` 同时支持嵌入镜像和显式路径两种调用方式，二者进入同一套内核原语和传输验证流程。

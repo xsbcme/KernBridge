@@ -30,5 +30,5 @@ Browse KernBridge from the first build through its protocol, architecture, and t
 | --- | --- |
 | [Test coverage review](TEST-COVERAGE.md) | Covered areas, remaining risks, and completeness criteria |
 | [Test plan](TEST-PLAN.md) | Unit, integration, mock E2E, and live E2E |
-| [Live E2E record](LIVE-E2E-2026-12-15.md) | Run status and limitations as of 2026-12-15 |
+| [Live E2E record](LIVE-E2E-2026-12-15.md) | Live test scope, execution model, and pass criteria |
 | [Audit record](AUDIT-2026-12-14.md) | Source review findings from 2026-12-14 |

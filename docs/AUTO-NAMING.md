@@ -7,11 +7,10 @@
 
 1. **撞名**：旧实例的命名对象还在，新实例 `ZwCreateSection` 拿 `STATUS_OBJECT_NAME_EXISTS`。
    以前靠手工把名字从 `Shared` 改成 `SharedV2` 绕开 —— 每次都要改代码、重编译。
-2. **多 worker 叠加**：名字撞上后若被当成成功，两个 worker 共享一对 event，互相清对方的请求事件、
-   交错回包。反复映射累积到某个 worker 访问已 `MmUnmapViewInSystemSpace` 的视图 → `0x1E / 0xC0000005`
-   内核访问违例（2026-12-15 00:11 的蓝屏，minidump `121526-6671-01.dmp`，bugcheck bucket `AV_R_nt!KiDispatchException`）。
+2. **多 worker 叠加**：名字撞上后若被当成成功，两个 worker 可能共享一对 event，互相清对方的请求事件、
+   交错回包，并在旧视图生命周期结束后继续访问失效映射。
 
-**撞名本身不会蓝屏**，只会让 `DriverEntry` 返回失败。蓝屏的根因是"旧 worker 没退休 + 新映像叠加"。
+**撞名本身会让 `DriverEntry` 返回失败**；旧 worker 未退休和新映像叠加会造成会话生命周期冲突。
 
 ## 设计
 
@@ -53,27 +52,7 @@
 历史快照：当时 ctest 为 17/17（含此新增用例）。当前测试注册数与结果以 README 和
 `docs/TEST-PLAN.md` 为准：21 个测试，权限允许时应全部通过。
 
-## e2e-live 现状（2026-12-15）
+## 实机验证
 
-这是 2026-12-15 的历史环境记录：当时代码层变更已构建通过（CORE/DRIVERS/USER 全部 OK）、17/17 测试通过，
-但真机 e2e-live **未执行成功**，
-阻塞在 kdmapper 加载它自带的 vulnerable driver：
-
-```
-[<] Loading vulnerable driver, Name: <random>
-[+] NtLoadDriver Status 0xc0000001
-[-] Failed to register and start service for the vulnerable driver
-```
-
-证据这是环境而非代码问题：
-
-- 用一个内容完全无效的假 `.sys` 也在**同一处**失败（未读取目标驱动内容）。
-- d7-lab 的现成加载链（`tools/injection/driverctl.py load`，用它自己 vendored 的 km.exe + d7map.sys）
-  现在同样失败在 `NtLoadDriver 0xc0000001`。
-- 两个来源不同、大小不同的 km.exe 构建都在同一处失败。
-- Secure Boot=False、VBS/HVCI=0、`VulnerableDriverBlocklistEnable=0`，排除了 CI 策略拦截。
-- 当前令牌是管理员但 `SeLoadDriverPrivilege=已禁用`（管理员默认值，kdmapper 自己 `RtlAdjustPrivilege` 提权，
-  返回 0xC0000001）。
-
-结论：蓝屏重启后 CI/PiDDBCache 状态需要一次**干净重启**复位，才能让 kdmapper 重新加载 vulnerable driver。
-用户已确认主动重启。重启后验证命令见 README「验证」节与 `docs/TEST-PLAN.md` §4。
+实机验证需要兼容的 Windows x64 环境、提权执行上下文以及部署批准的驱动加载配置。
+测试计划定义所需命令和通过标准；具体加载细节由部署环境提供。

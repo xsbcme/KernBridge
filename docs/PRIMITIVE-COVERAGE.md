@@ -43,8 +43,8 @@
 - `kernel/src/dispatch.c` 对声明了 in/out 区但 `data==NULL` 的请求直接拒绝，并在所有早退路径
   写回 `header->status` / `out_size`。
 
-E2E 实跑确认 `kernel_read`、`kernel_read_fault`、`kernel_write_fault`、`kernel_call_fault` 四个
-用例全部 PASS，且没有新增 minidump；`neg_thread_start` 在真机验证内核 VA 入口被底层拒绝。
+E2E 验证覆盖 `kernel_read`、`kernel_read_fault`、`kernel_write_fault`、`kernel_call_fault` 四个
+用例；`neg_thread_start` 验证内核 VA 入口会被底层拒绝。
 
 ### 模块枚举：单一 VAD 路径
 
@@ -114,8 +114,6 @@ E2E 实跑确认 `kernel_read`、`kernel_read_fault`、`kernel_write_fault`、`k
 - `ProcInfo` 仍使用 init 期可配置的 EPROCESS/PEB 偏移表，换 Windows 大版本需要调用方通过
   `KbSetProcessOffsets` 更新。字段读取已改为 `KbSafeReadField()`，坏偏移只会返回 NTSTATUS，
   不再触发内核页故障。模块枚举已不走 PEB，不受该项影响。
-- 跨进程实机加载（kdmapper + 真实 .sys）已重跑：`kblive --loader kdmapper --transport section`
-  29/29 PASS（含 7 条内核负向用例与 4 条不受限命令用例）；WDK `/kernel /WX /W4` 编译干净，
-  ctest 23/23 通过。19 条命令的 switch 分派另由 `test_dispatch_execute` 直接编译真实
-  `dispatch.c` 逐条验证，杜绝 mock 重实现 switch 造成的分叉盲区。
+- 跨进程实机加载支持 `kblive --loader kdmapper --transport section`；WDK `/kernel /WX /W4` 构建与
+  19 条命令的真实 `dispatch.c` 路由均纳入验证流程，避免 mock 重实现 switch 造成的分叉盲区。
 - `SetContext` 内核侧已有 `PsSetContextThread` 声明但未开放为 wire 命令（协议 1.x 不含写寄存器）。

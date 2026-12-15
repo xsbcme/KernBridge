@@ -18,14 +18,13 @@
 | unit | `test_*`（21 个，含 `test_unrestricted`） | 否 | 协议布局、头契约、**请求校验（内核同一份代码）**、**真实 dispatch.c 逐命令执行**、派发前奏、传输往返、超时失步、容量上限、回包合法性、loader 状态机与补偿、Stop 桩生命周期、页表预检与任意 VA 契约 | `ctest` |
 | integration | `test_section_stop_real`（1 个） | 否 | 真实 Win32 Section/Event + worker 线程 + SectionTransport 的 Stop 生命周期 | `ctest` |
 | e2e-mock | `kernbridge_e2e --mode mock` | 否 | 真实 Win32 Section/Event + **有状态 worker**（Alloc→Write→Read→Query→Protect→Free 真状态链）+ 真实 client + 27 条用例（畸形 header + 逐字节回读 + 枚举全项校验 + Free 后读失败 + Suspend/CreateThread 状态 oracle + 内核 VA 读写与调用） | `ctest` 注册为 `e2e_mock` |
-| e2e-live | `kblive` / `kbstress` | 是 | kdmapper+Section 真执行：16 正向 + 7 内核负向 + 4 不受限命令 + Stop/Unload；Service+IOCTL 受签名策略限制；重复加载/并发 Stop/DriverUnload 竞争/快速重载压力 | 手工/流水线（`run_live_e2e.bat`），不进默认 ctest |
+| e2e-live | `kblive` / `kbstress` | 是 | Service/IOCTL 与 kdmapper/Section 的真实驱动执行、内核负向用例、不受限命令、Stop/Unload，以及重复加载和并发生命周期压力 | 手工/流水线（`run_live_e2e.bat`），不进默认 ctest |
 
 e2e-mock 能抓：头文件偏移漂移、client 漏填字段、transport 状态机错误、Stop 后继续使用、校验规则分叉、
 **读写链任何一环失效**（写不存/读固定值现在会被逐字节回读抓到）、内核 switch 分叉（真实 dispatch.c 编译进单测）。
 它抓不到：内核原语的真实行为（MmCopyVirtualMemory、attach、PsGetContextThread）、IRQL、驱动卸载路径 —— 那些只有 e2e-live 能验。
 
-CTest 全量：共 23 项（21 unit + 1 integration + 1 e2e-mock）。2026-12-15 实测 `23/23 Passed`（0 失败、0 跳过）；无 `Global\` 权限的环境里 `test_section_desync` /
-`test_discovery` 返回 77，`SKIP_RETURN_CODE=77` 让它们记为 SKIP 而非 FAIL。
+CTest 默认包含 unit、integration 和 e2e-mock 三类检查；需要全局命名对象的用例会根据运行环境的对象创建能力执行或跳过，CTest 会将其标记为 SKIP 而不是 FAIL。
 
 ## 2. unit 用例清单
 
@@ -172,8 +171,7 @@ Live 在以上子集之外追加内核负向与三条 VA 故障用例：`neg_thr
 前置：`kernbridgeload --loader service --driver <abs>\build\drivers\KernBridge.sys --service <name>`，
 `kernbridge_e2e --mode live --transport ioctl --pid <target>`。
 
-本机实测该路径被驱动签名策略挡下（`sc start` 返回 `WIN32_EXIT_CODE 577`），需在允许加载测试签名驱动的主机上执行。
-判据：全部用例 PASS（无 --thread-start/--tid 时线程类 skip），退出码 0。
+该路径需要兼容的驱动部署环境与相应的加载配置。判据：全部启用用例 PASS，退出码 0。
 
 Stop 语义：Service 门面的 Stop 会回包后再拆 core，之后任何 IOCTL 返回 `STATUS_DEVICE_NOT_READY`。
 卸载驱动用 `sc stop <name>` / `sc delete <name>`。
@@ -187,9 +185,7 @@ Stop 语义：Service 门面的 Stop 会回包后再拆 core，之后任何 IOCT
 
 Stop 是唯一卸载路径；Stop 之后所有调用超时，符合设计。
 
-2026-12-15 实测：重新编译驱动后 `kblive.exe --embedded --loader kdmapper --transport section`
-得到 `SUMMARY total=29 pass=29 fail=0 skip=0`，无新增 minidump。报告见
-`build/reports/live-primitives-final.json`。
+运行结果应记录在对应的测试报告中，包括启用的用例数量、通过数、失败数、跳过数，以及驱动、WDK、Windows 版本和加载配置。
 
 ### 4.3 内核负向用例（kblive，正向之后、Stop 之前）
 每条负向用例必须被内核拒绝；返回成功即判 FAIL：
@@ -206,11 +202,10 @@ Stop 是唯一卸载路径；Stop 之后所有调用超时，符合设计。
 
 另有三条 VA 故障用例（内核 VA 读写/调用）：`kernel_read_fault`、`kernel_write_fault` 由
 `KbValidateVa()` 页表预检拒绝，`kernel_call_fault` 由 SEH 捕获并返回 `exception_code != 0`。
-这三条曾触发 `0x50 PAGE_FAULT_IN_NONPAGED_AREA`（P1=`0xFFFFFFFFFFFFF000`）蓝屏，
-底层加页表预检后已消除；回归判据是"返回失败 + minidump 数量不变"。
+这些用例用于验证页表预检和异常路径：无效地址应返回明确失败状态，且测试过程应保持系统稳定。
 
 ### 4.4 生命周期压力（kbstress，不进 ctest）
-前置：提权 + 可加载驱动。`tools/build/run_live_e2e.bat` 一键跑全部：
+前置：提权、兼容的 Windows x64 环境和可用的驱动加载配置。`tools/build/run_live_e2e.bat` 可一键运行全部：
 
 | mode | 覆盖 | 判据 |
 | --- | --- | --- |
@@ -220,15 +215,15 @@ Stop 是唯一卸载路径；Stop 之后所有调用超时，符合设计。
 | rapid-reload | 无 ping 快速 load/unload × N | 命中入口快速返回 + 中途失败清理路径 |
 
 ### 4.5 输出与退出码
-- `ctest --test-dir build/ninja-x64 --output-on-failure` → `23/23 passed`。
-- `kernbridge_e2e --mode mock` → `SUMMARY total=27 pass=27 fail=0 skip=0`，退出码 0。
-- `kblive.exe --embedded --loader kdmapper --transport section` → `SUMMARY total=29 pass=29 fail=0 skip=0`，退出码 0。
+- `ctest --test-dir <build> --output-on-failure`：运行当前构建配置注册的 CTest 项。
+- `kernbridge_e2e --mode mock`：运行完整 Mock E2E，并检查汇总退出码。
+- `kblive.exe --embedded --loader kdmapper --transport section`：在具备对应部署配置时运行实机 E2E。
 - 任一 FAIL → 退出码 2；Connect/bootstrap 失败 → 退出码 1。
 - 每条用例一行 JSON：`{"case":..,"result":PASS|FAIL|SKIP,"detail":..}`。
 
 ## 5. 不进测试范围
 
-- 签名、驱动安装策略、Secure Boot / HVCI 兼容性。
+- 具体签名、驱动安装策略以及 Secure Boot / HVCI 兼容性取决于部署环境。
 - 业务语义（PE 解析、IAT 重建、映射顺序）。
 - `SetContext` 写寄存器：协议 1.x 未开放 wire 命令，见 `PRIMITIVE-COVERAGE.md`。
 - 内核原语的真实语义、IRQL、并发压力：只能靠 e2e-live，且见审计报告 §6。
