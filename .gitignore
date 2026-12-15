@@ -1,0 +1,13 @@
+/build/
+/bin/
+/obj/
+/out/
+*.user
+*.suo
+*.sys
+*.pdb
+*.ilk
+*.obj
+*.log
+
+/build-*/

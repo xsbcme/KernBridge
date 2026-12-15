@@ -1,0 +1,288 @@
+/*
+ * KernBridge wire protocol -- shared by kernel core, both load facades,
+ * both transports and every user-mode consumer.
+ *
+ * Layout is fixed and versioned. 72-byte header matches mapkit::wire::Header
+ * field-for-field so a consumer only swaps its WireSpec, not its channel code.
+ * No pointers, handles, or compiler bitfields in this file.
+ */
+#pragma once
+/*
+ * KB_KERNEL_MODE selects WDK's built-in width types. The user-mode <stdint.h>
+ * pulls in UCRT and cannot be included in a /kernel compile.
+ */
+#ifdef KB_KERNEL_MODE
+#ifndef KB_WIDTH_TYPES_DEFINED
+#define KB_WIDTH_TYPES_DEFINED
+typedef unsigned char      uint8_t;
+typedef unsigned short     uint16_t;
+typedef unsigned int       uint32_t;
+typedef unsigned long long uint64_t;
+typedef signed int         int32_t;
+typedef signed long long   int64_t;
+typedef unsigned long      size_t_kb;
+#define offsetof(st, m) ((size_t)(&((st*)0)->m))
+#endif
+#else
+#include <stddef.h>
+#include <stdint.h>
+#endif
+
+#define KERNBRIDGE_PROTOCOL_MAGIC 0x4744524Bu
+#define KERNBRIDGE_PROTOCOL_VERSION 1u
+
+/* Section transport constants. Data region starts on a page boundary. */
+/* Status sentinel written by the client before signalling the request event.
+   Must not collide with STATUS_SUCCESS or any real NTSTATUS value. */
+#define KB_STATUS_PENDING ((int32_t)0x80000000)
+
+/* The NTSTATUS values this protocol can produce, spelled out so that the
+   validator below compiles both in WDK C mode and in user-mode tests without
+   pulling in ntifs.h. Values are the real system constants. */
+#define KB_STATUS_SUCCESS                ((int32_t)0x00000000)
+#define KB_STATUS_ACCESS_VIOLATION       ((int32_t)0xC0000005)
+#define KB_STATUS_INVALID_HANDLE         ((int32_t)0xC0000008)
+#define KB_STATUS_INVALID_PARAMETER      ((int32_t)0xC000000D)
+#define KB_STATUS_INVALID_DEVICE_REQUEST ((int32_t)0xC0000010)
+#define KB_STATUS_BUFFER_TOO_SMALL       ((int32_t)0xC0000023)
+#define KB_STATUS_ACCESS_DENIED          ((int32_t)0xC0000022)
+#define KB_STATUS_REVISION_MISMATCH      ((int32_t)0xC0000059)
+#define KB_STATUS_NOT_SUPPORTED          ((int32_t)0xC00000BB)
+#define KB_STATUS_NOT_FOUND              ((int32_t)0xC0000225)
+#define KB_STATUS_PARTIAL_COPY           ((int32_t)0x8000000D)
+#define KB_STATUS_NO_MORE_ENTRIES        ((int32_t)0x8000001A)
+
+#define KB_SHM_SIZE        (1024u * 1024u)
+#define KB_HEADER_OFFSET   0u
+#define KB_DATA_OFFSET     0x1000u
+#define KB_MAX_DATA_SIZE   (KB_SHM_SIZE - KB_DATA_OFFSET)
+
+/* Wire commands. Fixed 1..16: one command maps to one kernel primitive.
+   Changing a value or adding a compatibility command bumps protocol version. */
+enum {
+    KbCmdNone       = 0,
+    KbCmdPing       = 1,
+    KbCmdVersion    = 2,
+    KbCmdRead       = 3,   /* p0=pid p1=address p2=size            -> out=data */
+    KbCmdWrite      = 4,   /* p0=pid p1=address p2=size            <- in=data  */
+    KbCmdQuery      = 5,   /* p0=pid p1=address                    -> out=KB_REGION_INFO */
+    KbCmdProtect    = 6,   /* p0=pid p1=address p2=size p3=prot    -> p3=old_prot */
+    KbCmdAlloc      = 7,   /* p0=pid p1=size p2=prot               -> p1=base */
+    KbCmdFree       = 8,   /* p0=pid p1=address p2=size */
+    KbCmdThread     = 9,   /* p0=pid p1=start p2=arg p3=flags      -> p3=tid */
+    KbCmdProcInfo   = 10,  /* p0=pid                               -> out=KB_PROC_INFO */
+    KbCmdModuleEnum = 11,  /* p0=pid                               -> out=KB_MODULE_ENTRY[] */
+    KbCmdThreadEnum = 12,  /* p0=pid                               -> out=KB_THREAD_ENTRY[] */
+    KbCmdGetContext = 13,  /* p0=pid p1=tid                        -> out=KB_CONTEXT_VIEW */
+    KbCmdSuspend    = 14,  /* p0=pid p1=tid */
+    KbCmdResume     = 15,  /* p0=pid p1=tid */
+    KbCmdStop       = 16   /* worker thread shuts down and releases resources */
+};
+
+#pragma pack(push, 8)
+typedef struct KB_HEADER {
+    uint32_t magic;
+    uint32_t version;
+    uint32_t cmd;
+    int32_t  status;       /* NTSTATUS, negative on failure */
+    uint32_t in_size;
+    uint32_t out_size;
+    uint32_t out_capacity;
+    uint32_t reserved0;
+    uint64_t p0, p1, p2, p3;
+    uint64_t reserved1;
+} KB_HEADER;
+#pragma pack(pop)
+
+/* Retained v1 diagnostic structures (IOCTL 0x800 / 0x801). */
+#pragma pack(push, 8)
+typedef struct KERNBRIDGE_VERSION_INFO {
+    uint32_t magic;
+    uint16_t version;
+    uint16_t structure_size;
+    uint32_t capabilities;
+    uint32_t reserved;
+} KERNBRIDGE_VERSION_INFO;
+
+typedef struct KERNBRIDGE_PING {
+    uint32_t nonce;
+    uint32_t reserved;
+} KERNBRIDGE_PING;
+
+/* ProcInfo return: 32 bytes on wire, 28 meaningful (tail padding by pack(8)). */
+typedef struct KB_PROC_INFO {
+    uint64_t image_base;
+    uint64_t peb;
+    uint32_t pid;
+    uint32_t threads;
+    uint32_t handles;
+    uint32_t reserved;
+} KB_PROC_INFO;
+
+/* MEMORY_BASIC_INFORMATION flattened to a stable C layout (40 bytes). */
+typedef struct KB_REGION_INFO {
+    uint64_t base_address;
+    uint64_t allocation_base;
+    uint64_t region_size;
+    uint32_t state;
+    uint32_t protect;
+    uint32_t type;
+    uint32_t reserved;
+} KB_REGION_INFO;
+
+typedef struct KB_MODULE_ENTRY {
+    uint64_t base;
+    uint64_t size;
+    uint64_t entry_point;
+    uint32_t reserved;
+    uint16_t path_length;   /* WCHARs in path[], not including NUL. The kernel
+                               truncates to 259 and always NUL-terminates. */
+    uint16_t reserved2;
+    wchar_t  path[260];
+} KB_MODULE_ENTRY;
+
+typedef struct KB_THREAD_ENTRY {
+    uint32_t tid;
+    uint32_t pid;
+    uint64_t start_address;
+    uint32_t state;
+    uint32_t reserved;
+} KB_THREAD_ENTRY;
+
+/* Amd64 CONTEXT subset: integer regs + RIP. Deliberately not the full CONTEXT. */
+typedef struct KB_CONTEXT_VIEW {
+    uint64_t rip;
+    uint64_t rsp;
+    uint64_t rbp;
+    uint64_t rax, rbx, rcx, rdx, rsi, rdi;
+    uint64_t r8, r9, r10, r11, r12, r13, r14, r15;
+    uint64_t eflags;
+    uint32_t seg_cs, seg_ss;
+    uint32_t reserved;
+} KB_CONTEXT_VIEW;
+#pragma pack(pop)
+
+/* Capability bitset returned by KbCmdVersion. */
+#define KB_CAP_MEMORY   0x00000001u
+#define KB_CAP_PROCESS  0x00000002u
+#define KB_CAP_THREAD   0x00000004u
+#define KB_CAP_SECTION  0x00000008u
+
+#if defined(__cplusplus)
+static_assert(sizeof(KB_HEADER) == 72, "KB_HEADER must be 72 bytes");
+static_assert(offsetof(KB_HEADER, magic) == 0, "magic offset");
+static_assert(offsetof(KB_HEADER, cmd) == 8, "cmd offset");
+static_assert(offsetof(KB_HEADER, status) == 12, "status offset");
+static_assert(offsetof(KB_HEADER, in_size) == 16, "in_size offset");
+static_assert(offsetof(KB_HEADER, out_size) == 20, "out_size offset");
+static_assert(offsetof(KB_HEADER, out_capacity) == 24, "out_capacity offset");
+static_assert(offsetof(KB_HEADER, p0) == 32, "p0 offset");
+static_assert(offsetof(KB_HEADER, p1) == 40, "p1 offset");
+static_assert(offsetof(KB_HEADER, p2) == 48, "p2 offset");
+static_assert(offsetof(KB_HEADER, p3) == 56, "p3 offset");
+static_assert(offsetof(KB_HEADER, reserved1) == 64, "reserved1 offset");
+static_assert(sizeof(KERNBRIDGE_VERSION_INFO) == 16, "version info layout");
+static_assert(sizeof(KERNBRIDGE_PING) == 8, "ping layout");
+static_assert(sizeof(KB_PROC_INFO) == 32, "proc info layout");
+static_assert(sizeof(KB_REGION_INFO) == 40, "region info layout");
+static_assert(sizeof(KB_CONTEXT_VIEW) == 160, "context view layout");
+#else
+/* C compile-time asserts via negative-size typedef; works on WDK's C mode. */
+typedef char kb_assert_header_72[(sizeof(KB_HEADER) == 72) ? 1 : -1];
+typedef char kb_assert_header_cmd[(offsetof(KB_HEADER, cmd) == 8) ? 1 : -1];
+typedef char kb_assert_header_data[(offsetof(KB_HEADER, p0) == 32) ? 1 : -1];
+typedef char kb_assert_version_16[(sizeof(KERNBRIDGE_VERSION_INFO) == 16) ? 1 : -1];
+typedef char kb_assert_ping_8[(sizeof(KERNBRIDGE_PING) == 8) ? 1 : -1];
+#endif
+
+/* ------------------------------------------------------------------ *
+ * Request validation.
+ *
+ * Pure function over the wire header with no kernel dependency, so the
+ * exact code that guards the kernel command switch is also compiled into
+ * the user-mode unit tests (tests/test_dispatch_validation.cpp). Two
+ * properties come from that:
+ *   1. a new transport cannot skip a check, because dispatch calls this
+ *      once before the switch;
+ *   2. a test cannot drift away from the kernel, because both compile the
+ *      same source. A hand-written test mirror can hide a missing bound.
+ *
+ * Returns KB_STATUS_SUCCESS or a negative NTSTATUS the kernel can return
+ * verbatim. data_capacity is the usable byte count of the data region
+ * (section: KB_SHM_SIZE - KB_DATA_OFFSET; IOCTL: buffer - 72).
+ * ------------------------------------------------------------------ */
+static __inline int32_t KbValidateRequest(const KB_HEADER* h, uint32_t data_capacity)
+{
+    if (h == 0) return KB_STATUS_INVALID_PARAMETER;
+    if (h->magic != KERNBRIDGE_PROTOCOL_MAGIC) return KB_STATUS_INVALID_DEVICE_REQUEST;
+    if (h->version != KERNBRIDGE_PROTOCOL_VERSION) return KB_STATUS_REVISION_MISMATCH;
+    /* KbCmdNone is not a command; nothing above KbCmdStop is defined. */
+    if (h->cmd == KbCmdNone || h->cmd > KbCmdStop) return KB_STATUS_INVALID_DEVICE_REQUEST;
+
+    /* Sizes are byte counts. A 64-bit field that does not fit in 32 bits can
+       never be valid, and anything past the data region would make the
+       kernel copy out of the shared view or out of the system buffer. */
+    if (h->in_size > data_capacity) return KB_STATUS_BUFFER_TOO_SMALL;
+    if (h->out_capacity > data_capacity) return KB_STATUS_BUFFER_TOO_SMALL;
+
+    switch (h->cmd) {
+    case KbCmdRead:
+        if (h->p2 == 0 || h->p2 > data_capacity) return KB_STATUS_BUFFER_TOO_SMALL;
+        if (h->out_capacity < h->p2) return KB_STATUS_BUFFER_TOO_SMALL;
+        break;
+
+    case KbCmdWrite:
+        /* Payload lives in the data region. Bound p2 by the region and by
+           what the client declared it copied, or the kernel would read
+           past the view into unmapped pool. */
+        if (h->p2 == 0 || h->p2 > data_capacity) return KB_STATUS_BUFFER_TOO_SMALL;
+        if (h->in_size < h->p2) return KB_STATUS_BUFFER_TOO_SMALL;
+        break;
+
+    case KbCmdVersion:
+        if (h->out_capacity < sizeof(KERNBRIDGE_VERSION_INFO)) return KB_STATUS_BUFFER_TOO_SMALL;
+        break;
+
+    case KbCmdQuery:
+        if (h->out_capacity < sizeof(KB_REGION_INFO)) return KB_STATUS_BUFFER_TOO_SMALL;
+        break;
+
+    case KbCmdProcInfo:
+        if (h->out_capacity < sizeof(KB_PROC_INFO)) return KB_STATUS_BUFFER_TOO_SMALL;
+        break;
+
+    case KbCmdGetContext:
+        if (h->out_capacity < sizeof(KB_CONTEXT_VIEW)) return KB_STATUS_BUFFER_TOO_SMALL;
+        break;
+
+    case KbCmdAlloc:
+        /* p1 is the byte count and reaches the kernel as a ULONG; anything
+           wider would be silently truncated into a different allocation. */
+        if (h->p1 == 0 || h->p1 > 0xFFFFFFFFull) return KB_STATUS_INVALID_PARAMETER;
+        break;
+
+    case KbCmdProtect:
+        if (h->p2 == 0 || h->p2 > 0xFFFFFFFFull) return KB_STATUS_INVALID_PARAMETER;
+        break;
+
+    case KbCmdFree:
+        if (h->p2 > 0xFFFFFFFFull) return KB_STATUS_INVALID_PARAMETER;
+        break;
+
+    default:
+        break;
+    }
+    return KB_STATUS_SUCCESS;
+}
+
+/* True when the data region carries request payload, i.e. must not be
+   zeroed before dispatch. KbCmdWrite is the only such command today. */
+static __inline int KbCmdUsesDataRegionAsInput(uint32_t cmd)
+{
+    return cmd == KbCmdWrite;
+}
+
+/* Hard caps on walk-based enumeration. A target process can corrupt its own
+   PEB LDR chain or thread list; without a cap the kernel loop never ends. */
+#define KB_MAX_MODULE_ENTRIES 1024u
+#define KB_MAX_THREAD_ENTRIES 4096u

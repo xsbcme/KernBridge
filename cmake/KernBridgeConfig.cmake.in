@@ -1,0 +1,8 @@
+@PACKAGE_INIT@
+
+# The export file carries the imported targets KernBridge::Protocol,
+# KernBridge::Client and KernBridge::Loader. All public headers are installed
+# under include/, and the INTERFACE include dir is recorded in the export.
+include("${CMAKE_CURRENT_LIST_DIR}/KernBridgeTargets.cmake")
+
+check_required_components(KernBridge)
