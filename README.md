@@ -4,16 +4,24 @@
 
 ![C++17](https://img.shields.io/badge/C%2B%2B-17-4c8daa?style=flat-square) ![Windows x64](https://img.shields.io/badge/Windows-x64-0078d4?style=flat-square) ![Protocol v1](https://img.shields.io/badge/Protocol-v1-7c3aed?style=flat-square) ![MIT License](https://img.shields.io/badge/License-MIT-22c55e?style=flat-square)
 
+**Topics / 主题：** `windows` · `kernel` · `wdm` · `ioctl` · `kdmapper` · `section-object` · `cpp17`
+
 **导航：** [项目亮点](#亮点) · [架构](#架构) · [快速开始](#快速开始) · [测试状态](#测试状态) · [完整文档](docs/README.md)
 
-**KernBridge** 是面向获准 Windows 系统开发的类型化用户态 SDK 与 WDM 内核桥接核心。它以同一份协议、校验器、派发逻辑和原语实现，支持两种加载及传输组合：
+**KernBridge** 是一套面向 Windows x64 的内核通信与原语访问框架。它由 C++17 用户态 SDK、WDM 驱动核心和版本化 wire 协议组成，将进程、内存、线程、模块查询以及低级内核访问统一到同一条命令通道中。
+
+协议在类型化命令之外提供三类低级能力：任意虚拟地址读取、任意虚拟地址写入，以及通用内核函数调用。调用方提交的地址、长度、目标和参数通过统一协议传入；内核侧在访问前执行页表映射与权限预检，并以异常处理覆盖检查与使用之间的竞态。这样既保留驱动原语的直接性，也让不同加载路径共享同一套请求格式、状态返回和错误语义。
+
+框架支持两种可替换的加载与传输组合：
 
 | 加载入口 | 传输后端 | 常见场景 |
 | --- | --- | --- |
 | Service / SCM | Device + IOCTL | 常规驱动部署与签名环境 |
 | kdmapper | Section + Event | 获准的研究与实验环境 |
 
-两条链路共享 `KernBridgeClient` 门面和驱动核心。加载方式与传输方式在边界层切换，协议语义保持一致。
+两条链路最终进入同一个驱动核心、请求校验器和命令派发器，并共享 `KernBridgeClient` 门面。加载方式与传输方式只在边界层切换，协议语义和内核原语保持一致。
+
+仓库同时提供单元测试、Section 集成测试、模拟端到端测试和实机端到端测试工具，并附带协议、架构、测试覆盖与实测记录，方便从 wire ABI、命令派发一路追踪到真实内核行为。
 
 > **许可**：KernBridge 原创代码采用 [MIT](LICENSE)。外部加载器输入和生成二进制文件仍受各自来源、许可及分发规则约束，详见[第三方声明](THIRD_PARTY_NOTICES.md)。
 
@@ -104,7 +112,18 @@ kdmapper 加载后可使用 `MakeSectionTransport()`；客户端 API 和协议�
 | Mock E2E | 畸形请求、状态链、读回校验与内核 VA/通用调用 | 通过 |
 | 实机 E2E | kdmapper + Section、真实内核原语与无效地址拦截 | 已跑通：29/29 PASS；Service + IOCTL 被主机签名策略挡下 |
 
-本地 23 项 CTest 全部通过（0 失败，0 跳过），Mock E2E 27/27 PASS；kdmapper + Section 实机 29/29 PASS、无新增 minidump。详见[测试覆盖评估](docs/TEST-COVERAGE.md)及[实机 E2E 记录](docs/LIVE-E2E-2026-12-15.md)。
+本地 CTest 共 23 项：21 项通过、2 项因全局命名对象权限跳过、0 项失败；Mock E2E 27/27 PASS；kdmapper + Section 实机 29/29 PASS、无新增 minidump。详见[测试覆盖评估](docs/TEST-COVERAGE.md)及[实机 E2E 记录](docs/LIVE-E2E-2026-12-15.md)。
+
+## 发布
+
+推送语义化版本标签后，GitHub Actions 会自动创建 Release，并附加对应版本的源码压缩包：
+
+```powershell
+git tag -a v0.1.0 -m "KernBridge v0.1.0"
+git push origin v0.1.0
+```
+
+发布工作流只响应 `v*.*.*` 标签，并使用 GitHub 自动生成变更说明。
 
 ## 范围与安全边界
 

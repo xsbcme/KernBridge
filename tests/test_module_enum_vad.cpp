@@ -3,7 +3,7 @@
  *
  * KbCmdModuleEnum (11) is implemented by a MEM_IMAGE VAD scan in the kernel.
  * There is no V1/V2 pair and no PEB/LDR fallback. This test pins:
- *   1. command 11 stays fixed and cmd 17 is unknown;
+ *   1. command 11 stays fixed and command 17 keeps its KernelRead contract;
  *   2. KB_MODULE_ENTRY layout is unchanged;
  *   3. the typed client call uses p0=pid and reply.out_size for count;
  *   4. entry_point is always 0 -- VAD carries no PE header data;
@@ -78,10 +78,15 @@ KB_HEADER Make(uint32_t cmd, uint32_t out_capacity) {
 }  // namespace
 
 int main() {
-    /* 1. Single command number; 17 is not a compatibility alias. */
+    /* 1. Typed module enumeration keeps ID 11; ID 17 is the unrestricted
+          KernelRead command and must be validated by its own size rules. */
     KB_CHECK(KbCmdModuleEnum == 11);
     KB_CHECK(KbCmdStop == 16);
-    KB_CHECK(KbValidateRequest(&Make(17, 0), 0x1000) == KB_STATUS_INVALID_DEVICE_REQUEST);
+    KB_HEADER kernel_read = Make(KbCmdKernelRead, 1);
+    kernel_read.p2 = 1;
+    KB_CHECK_EQ(KbValidateRequest(&kernel_read, 0x1000), KB_STATUS_SUCCESS);
+    kernel_read.p2 = 0;
+    KB_CHECK_EQ(KbValidateRequest(&kernel_read, 0x1000), KB_STATUS_BUFFER_TOO_SMALL);
     static_assert(sizeof(KB_MODULE_ENTRY) == 552, "module entry layout drift");
     static_assert(KERNBRIDGE_PROTOCOL_VERSION == 1, "protocol version drift");
 

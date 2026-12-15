@@ -4,16 +4,24 @@
 
 ![C++17](https://img.shields.io/badge/C%2B%2B-17-4c8daa?style=flat-square) ![Windows x64](https://img.shields.io/badge/Windows-x64-0078d4?style=flat-square) ![Protocol v1](https://img.shields.io/badge/Protocol-v1-7c3aed?style=flat-square) ![MIT License](https://img.shields.io/badge/License-MIT-22c55e?style=flat-square)
 
+**Topics:** `windows` · `kernel` · `wdm` · `ioctl` · `kdmapper` · `section-object` · `cpp17`
+
 **Navigation:** [Highlights](#highlights) · [Architecture](#architecture) · [Quick start](#quick-start) · [Test status](#test-status) · [Documentation](docs/README.en.md)
 
-**KernBridge** is a typed user-mode SDK and WDM kernel bridge for authorized Windows systems work. It uses one protocol, validator, dispatch path, and primitive implementation across two supported load and transport combinations:
+**KernBridge** is a Windows x64 kernel communication and primitive-access framework. It combines a C++17 user-mode SDK, a WDM driver core, and a versioned wire protocol to bring process, memory, thread, module, and low-level kernel access into one command channel.
+
+Beyond typed commands, the protocol provides three low-level capabilities: arbitrary virtual-address reads, arbitrary virtual-address writes, and generic kernel function calls. Callers submit the address, size, target, and arguments through the shared protocol; the kernel performs page-table mapping and permission checks before access, with exception handling covering check-to-use races. This keeps driver primitives direct while giving both load paths the same request format, status model, and error semantics.
+
+The framework supports two interchangeable load and transport combinations:
 
 | Load entry | Transport | Typical environment |
 | --- | --- | --- |
 | Service / SCM | Device + IOCTL | Conventional driver deployment and signed-driver environments |
 | kdmapper | Section + Event | Authorized research and lab environments |
 
-Both paths share the `KernBridgeClient` facade and the same driver core. Loading and transport choices are made at their respective boundaries while protocol semantics remain consistent.
+Both paths enter the same driver core, request validator, and command dispatcher, and share the `KernBridgeClient` facade. Loading and transport choices are made at their respective boundaries while protocol semantics and kernel primitives remain consistent.
+
+The repository also includes unit tests, Section integration tests, mock end-to-end tests, and live end-to-end tooling, together with protocol, architecture, coverage, and live-run records that trace behavior from the wire ABI and dispatch path to a real kernel environment.
 
 > **License** — Original KernBridge code is released under the [MIT License](LICENSE). External loader inputs and generated binaries remain subject to their own provenance, license, and distribution rules. See [third-party notices](THIRD_PARTY_NOTICES.md).
 
@@ -104,7 +112,18 @@ Default CTest and mock E2E validate deterministic user-mode behavior and do not 
 | Mock E2E | Malformed requests, state chain, readback, and kernel VA/generic call | Pass |
 | Live E2E | kdmapper + Section, real kernel primitives, and invalid-address rejection | Completed: 29/29 PASS; Service + IOCTL blocked by host signing policy |
 
-The local CTest run has 23 entries, all passing (0 failures, 0 skips); mock E2E reports 27/27 PASS, and kdmapper + Section live E2E reports 29/29 PASS with no new minidump. See the [test coverage review](docs/TEST-COVERAGE.md) and [live E2E record](docs/LIVE-E2E-2026-12-15.md).
+The local CTest run has 23 entries: 21 passed, 2 skipped because of Global named-object permissions, and 0 failed; mock E2E reports 27/27 PASS, and kdmapper + Section live E2E reports 29/29 PASS with no new minidump. See the [test coverage review](docs/TEST-COVERAGE.md) and [live E2E record](docs/LIVE-E2E-2026-12-15.md).
+
+## Releases
+
+Pushing a semantic version tag automatically creates a GitHub Release with a source archive for that version:
+
+```powershell
+git tag -a v0.1.0 -m "KernBridge v0.1.0"
+git push origin v0.1.0
+```
+
+The release workflow responds only to `v*.*.*` tags and uses GitHub generated release notes.
 
 ## Scope and safety boundary
 
