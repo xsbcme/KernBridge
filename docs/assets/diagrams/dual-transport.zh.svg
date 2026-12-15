@@ -1,0 +1,25 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1500" height="760" viewBox="0 0 1500 760" role="img" aria-labelledby="title desc">
+  <title id="title">KernBridge 双传输分层</title>
+  <desc id="desc">单一客户端门面连接 IOCTL 和 Section 两个传输后端，最终进入同一个 BridgeDispatch 和原语实现。</desc>
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#07111f"/><stop offset="1" stop-color="#15132d"/></linearGradient>
+    <linearGradient id="line" x1="0" y1="0" x2="1" y2="0"><stop stop-color="#22d3ee"/><stop offset="1" stop-color="#a78bfa"/></linearGradient>
+    <marker id="arrow" markerWidth="10" markerHeight="10" refX="8" refY="5" orient="auto"><path d="M0 0L10 5L0 10Z" fill="#67e8f9"/></marker>
+    <pattern id="grid" width="40" height="40" patternUnits="userSpaceOnUse"><path d="M40 0H0V40" fill="none" stroke="#9cc8e8" stroke-opacity=".05"/></pattern>
+  </defs>
+  <rect width="1500" height="760" rx="28" fill="url(#bg)"/><rect width="1500" height="760" rx="28" fill="url(#grid)"/>
+  <text x="70" y="68" fill="#f3f8ff" font-family="Segoe UI,Arial,sans-serif" font-size="30" font-weight="700">KernBridge · 双传输分层</text>
+  <text x="70" y="100" fill="#91abc5" font-family="Segoe UI,Arial,sans-serif" font-size="16" letter-spacing="2">ONE FACADE · TWO BACKENDS · ONE DISPATCH PATH</text>
+  <g font-family="Segoe UI,Arial,sans-serif">
+    <rect x="430" y="140" width="640" height="90" rx="18" fill="#102944" stroke="#67e8f9" stroke-width="2"/>
+    <text x="750" y="176" text-anchor="middle" fill="#67e8f9" font-size="14" letter-spacing="2">APPLICATION LAYER</text><text x="750" y="210" text-anchor="middle" fill="#f3f8ff" font-size="26" font-weight="700">KernBridge::Client · 单一 Facade</text>
+    <path d="M750 230V280M750 280H380V320M750 280H1120V320" fill="none" stroke="#67e8f9" stroke-width="3" marker-end="url(#arrow)"/>
+    <rect x="120" y="320" width="520" height="130" rx="18" fill="#0c2235" stroke="#22d3ee" stroke-width="2"/>
+    <text x="380" y="357" text-anchor="middle" fill="#67e8f9" font-size="14" letter-spacing="2">TRANSPORT · IOCTL</text><text x="380" y="392" text-anchor="middle" fill="#f3f8ff" font-size="24" font-weight="700">CreateFile + DeviceIoControl</text><text x="380" y="420" text-anchor="middle" fill="#a9c0d9" font-size="15">Service / SCM 加载路径</text>
+    <rect x="860" y="320" width="520" height="130" rx="18" fill="#17183a" stroke="#a78bfa" stroke-width="2"/>
+    <text x="1120" y="357" text-anchor="middle" fill="#c4b5fd" font-size="14" letter-spacing="2">TRANSPORT · SECTION</text><text x="1120" y="392" text-anchor="middle" fill="#f3f8ff" font-size="24" font-weight="700">Section + 双 Event</text><text x="1120" y="420" text-anchor="middle" fill="#c9bee6" font-size="15">kdmapper 加载路径</text>
+    <path d="M380 450V500H750V540M1120 450V500H750V540" fill="none" stroke="url(#line)" stroke-width="3" marker-end="url(#arrow)"/>
+    <rect x="300" y="540" width="900" height="140" rx="18" fill="#10233b" stroke="url(#line)" stroke-width="2"/>
+    <text x="750" y="578" text-anchor="middle" fill="#67e8f9" font-size="14" letter-spacing="2">KERNEL BOUNDARY · 72B WIRE HEADER</text><text x="750" y="615" text-anchor="middle" fill="#f3f8ff" font-size="25" font-weight="700">BridgeDispatch · 唯一原语入口</text><text x="750" y="646" text-anchor="middle" fill="#a9c0d9" font-size="15">IRP SystemBuffer 与共享区最终进入同一份校验和原语实现</text>
+  </g>
+</svg>

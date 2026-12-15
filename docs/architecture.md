@@ -1,17 +1,10 @@
 # Architecture
 
+![KernBridge system architecture](assets/diagrams/system-architecture.en.svg)
+
 ## Targets and dependencies
 
-    application -> KernBridgeClient public facade -> IOCTL transport -> service entry
-                                                   \-> Section transport -> kdmapper entry
-                                                                                  |
-                                                                                  v
-                                                                         shared WDM core
-                                                                                  |
-                                                                                  v
-                                                                            protocol.h
-
-    protocol_test ------------------------------------> protocol.h
+The public client reaches the same WDM core through either the Service/IOCTL path or the kdmapper/Section path. Both paths use the same fixed wire protocol, validation rules, dispatch boundary, and primitive implementation.
 
 The shared header contains only fixed-width wire data. It does not include Windows kernel headers, C++ standard-library types, pointers, handles, or compiler-dependent bitfields. Both loading paths reach the same command validator and primitive implementation.
 

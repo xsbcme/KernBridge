@@ -1,0 +1,124 @@
+![KernBridge — one protocol, one kernel core, two complete paths](docs/assets/brand/kernbridge-banner.svg)
+
+[中文](README.md) | **English**
+
+![C++17](https://img.shields.io/badge/C%2B%2B-17-4c8daa?style=flat-square) ![Windows x64](https://img.shields.io/badge/Windows-x64-0078d4?style=flat-square) ![Protocol v1](https://img.shields.io/badge/Protocol-v1-7c3aed?style=flat-square) ![MIT License](https://img.shields.io/badge/License-MIT-22c55e?style=flat-square)
+
+**Navigation:** [Highlights](#highlights) · [Architecture](#architecture) · [Quick start](#quick-start) · [Test status](#test-status) · [Documentation](docs/README.en.md)
+
+**KernBridge** is a typed user-mode SDK and WDM kernel bridge for authorized Windows systems work. It uses one protocol, validator, dispatch path, and primitive implementation across two supported load and transport combinations:
+
+| Load entry | Transport | Typical environment |
+| --- | --- | --- |
+| Service / SCM | Device + IOCTL | Conventional driver deployment and signed-driver environments |
+| kdmapper | Section + Event | Authorized research and lab environments |
+
+Both paths share the `KernBridgeClient` facade and the same driver core. Loading and transport choices are made at their respective boundaries while protocol semantics remain consistent.
+
+> **License** — Original KernBridge code is released under the [MIT License](LICENSE). External loader inputs and generated binaries remain subject to their own provenance, license, and distribution rules. See [third-party notices](THIRD_PARTY_NOTICES.md).
+
+## Highlights
+
+- **Unified core** — Service/IOCTL and kdmapper/Section share a fixed wire protocol, request validation, and kernel primitives.
+- **Typed SDK** — Operations use explicit memory, process, thread, and lifecycle methods.
+- **Stateful tests** — Mock E2E covers `Alloc → Write → Read → Query → Protect → Free` and verifies readback byte for byte.
+- **Lifecycle coverage** — Timeout desynchronization, Stop, reconnect, worker exit, and cleanup paths are exercised.
+- **Consumable build** — CMake exports `KernBridge::Client`, `KernBridge::Loader`, and `KernBridge::Protocol`.
+
+## Architecture
+
+![KernBridge unified core architecture](docs/assets/diagrams/system-architecture.en.svg)
+
+| Directory | Responsibility |
+| --- | --- |
+| `include/kernbridge/` | Public protocol, client, transport, and loader interfaces |
+| `driver/`, `kernel/` | Unified driver entry, dispatch, and kernel core |
+| `client/`, `loader/` | User-mode SDK, both transports, and both loader facades |
+| `tests/` | Unit, integration, mock E2E, and live E2E tools |
+| `docs/` | Architecture, protocol, test coverage, and project scope |
+
+## Quick start
+
+### Build the user-mode SDK and tests
+
+Requirements: Windows x64, Visual Studio 2022 C++ tools, CMake 3.24+, and Ninja. Generated driver images are not required for a source-only build.
+
+```powershell
+cmd /c tools\build\build_user.bat
+```
+
+The script locates Visual Studio and builds the SDK, tools, unit tests, Section integration test, and mock E2E.
+
+You can also configure CMake directly:
+
+```powershell
+cmake -S . -B build\user -G Ninja -DCMAKE_BUILD_TYPE=Release `
+  -DBUILD_TESTING=ON -DKB_BUILD_TESTS=ON -DKB_BUILD_TOOLS=ON `
+  -DKB_REQUIRE_EMBEDDED_IMAGES=OFF -DCMAKE_CXX_COMPILER=cl.exe
+cmake --build build\user
+ctest --test-dir build\user --output-on-failure
+```
+
+### Build the driver
+
+Driver builds require a compatible Windows Driver Kit (WDK):
+
+```powershell
+cmd /c tools\build\build_core.bat
+cmd /c tools\build\build_drivers.bat
+```
+
+To embed an externally supplied, deployment-approved loader image, set `KB_LOADER_EXE` before running the driver build script. Generated `.sys`, `.pdb`, `km.exe`, and embedded byte arrays are not committed to the source repository.
+
+## SDK example
+
+```cpp
+#include <kernbridge/client.hpp>
+#include <kernbridge/loader.hpp>
+
+kernbridge::EmbeddedSession session;
+kernbridge::LoadReport report;
+if (!kernbridge::EnsureEmbeddedDriver(
+        kernbridge::LoadBackendKind::Service, L"KernBridge", &report, &session)) {
+    // Inspect report.error
+}
+
+auto transport = kernbridge::MakeIoctlTransport();
+KernBridgeClient client(std::move(transport));
+if (client.Connect()) {
+    KB_PROC_INFO info{};
+    client.ProcInfo(target_pid, &info);
+}
+```
+
+After a kdmapper load, use `MakeSectionTransport()`. The client API and protocol semantics remain the same.
+
+## Test status
+
+Default CTest and mock E2E validate deterministic user-mode behavior and do not load a real driver. Live kernel behavior requires a separate elevated Windows test host.
+
+| Test layer | Coverage | Status |
+| --- | --- | --- |
+| Unit | Protocol ABI, request bounds, command routing, client and loader state | Pass; two Global named-object cases may skip due to permissions |
+| Section integration | Real Section/Event worker, Stop, exit, and reconnect | Pass |
+| Mock E2E | Malformed requests, state chain, and readback validation | Pass |
+| Live E2E | Service + IOCTL, kdmapper + Section, and real kernel primitives | Requires a dedicated elevated host; not yet completed |
+
+On December 15, 2026, the local 22-test CTest run had 20 passes, 2 permission-related skips, and 0 failures. See the [test coverage review](docs/TEST-COVERAGE.md) and [live E2E record](docs/LIVE-E2E-2026-12-15.md).
+
+## Scope and safety boundary
+
+KernBridge bounds process, memory, and thread operations to explicit protocol commands and input limits. It does not expose a generic kernel-call interface or arbitrary address dereferences. Service/IOCTL and kdmapper/Section are both supported core paths; signing policy, external loader provenance, and production deployment approval depend on the deployment environment.
+
+Use this project only on systems and processes you own or are explicitly authorized to test. See [project scope](docs/WORK-SCOPE.md) and the [dual-load architecture](docs/DUAL-LOAD-ARCHITECTURE.md).
+
+## Documentation
+
+- [Documentation index](docs/README.en.md) · [Test coverage](docs/TEST-COVERAGE.md) · [Test plan](docs/TEST-PLAN.md)
+- [Architecture](docs/architecture.md) · [Dual-load architecture](docs/DUAL-LOAD-ARCHITECTURE.md) · [Unified driver and embedded images](docs/UNIFIED-DRIVER-AND-EMBED.md)
+- [Protocol](docs/protocol.md) · [Primitive coverage](docs/PRIMITIVE-COVERAGE.md) · [Auto naming](docs/AUTO-NAMING.md)
+- [Audit record](docs/AUDIT-2026-12-14.md) · [Contributing](CONTRIBUTING.md) · [Third-party notices](THIRD_PARTY_NOTICES.md)
+
+## License
+
+Original KernBridge source is released under the MIT License. See [LICENSE](LICENSE).

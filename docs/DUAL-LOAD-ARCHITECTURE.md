@@ -12,44 +12,11 @@ kdmapper 手动映射调用驱动的 `DriverEntry(DriverObject, RegistryPath)`�
 
 ## 2. 分层：一分二合
 
-```
-                  业务层（d7-lab / ScyllaDumper / 其它）
-                              │
-                              ▼
-                  KernBridge::Client（单一 facade）
-                              │
-              ┌───────────────┴───────────────┐
-              ▼                               ▼
-     TransportIoctl                    TransportSection
-     CreateFile + DeviceIoControl      Section + 双 Event
-              │                               │
-              └───────────────┬───────────────┘
-                              ▼  统一 72B wire header
-                   内核 BridgeDispatch（唯一原语入口）
-                              │
-              ┌───────────────┴───────────────┐
-              ▼                               ▼
-        IRP_MJ_DEVICE_CONTROL            工作线程 + section
-        从 IRP 取 SystemBuffer            从共享区取 header
-              └───────────────┬───────────────┘
-                              ▼
-                     primitives.c（原语实现，唯一一份）
-```
+![KernBridge 双传输分层](assets/diagrams/dual-transport.zh.svg)
 
 加载侧完全独立于上图，是进程外一次性动作：
 
-```
-              LoaderBackend（统一接口）
-                    │
-        ┌───────────┴───────────┐
-        ▼                       ▼
-  ServiceLoader            KdMapperLoader
-  SCM + ZwLoadDriver       CreateProcess km.exe + .sys 映射
-        └───────────┬───────────┘
-                    ▼
-         EnsureDriver（状态机 + 补偿栈）
-         → 加载后 SDK 用任一 transport 连同一个设备
-```
+![KernBridge 双加载状态机](assets/diagrams/loader-pipeline.zh.svg)
 
 ## 3. 目录结构
 

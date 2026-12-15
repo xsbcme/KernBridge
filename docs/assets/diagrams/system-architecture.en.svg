@@ -1,0 +1,27 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1400" height="650" viewBox="0 0 1400 650" role="img" aria-labelledby="title desc">
+  <title id="title">KernBridge system architecture</title>
+  <desc id="desc">A typed client connects two transport backends that share one WDM driver core and one set of kernel primitives.</desc>
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#07111f"/><stop offset="1" stop-color="#12152e"/></linearGradient>
+    <linearGradient id="cyan" x1="0" y1="0" x2="1" y2="0"><stop stop-color="#22d3ee"/><stop offset="1" stop-color="#38bdf8"/></linearGradient>
+    <linearGradient id="violet" x1="0" y1="0" x2="1" y2="0"><stop stop-color="#8b5cf6"/><stop offset="1" stop-color="#c084fc"/></linearGradient>
+    <filter id="glow"><feGaussianBlur stdDeviation="5" result="b"/><feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge></filter>
+    <marker id="arrow" markerWidth="10" markerHeight="10" refX="8" refY="5" orient="auto"><path d="M0 0L10 5L0 10Z" fill="#67e8f9"/></marker>
+    <pattern id="grid" width="40" height="40" patternUnits="userSpaceOnUse"><path d="M40 0H0V40" fill="none" stroke="#9cc8e8" stroke-opacity=".05"/></pattern>
+  </defs>
+  <rect width="1400" height="650" rx="28" fill="url(#bg)"/><rect width="1400" height="650" rx="28" fill="url(#grid)"/>
+  <text x="70" y="70" fill="#f3f8ff" font-family="Segoe UI,Arial,sans-serif" font-size="30" font-weight="700">KernBridge · Unified Core Architecture</text>
+  <text x="70" y="102" fill="#91abc5" font-family="Segoe UI,Arial,sans-serif" font-size="16" letter-spacing="2">ONE PROTOCOL · TWO TRANSPORTS · SHARED KERNEL PRIMITIVES</text>
+  <g font-family="Segoe UI,Arial,sans-serif">
+    <rect x="470" y="145" width="460" height="88" rx="18" fill="#102944" stroke="#67e8f9" stroke-width="2" filter="url(#glow)"/>
+    <text x="700" y="181" text-anchor="middle" fill="#67e8f9" font-size="14" letter-spacing="2">USER MODE</text><text x="700" y="213" text-anchor="middle" fill="#f3f8ff" font-size="26" font-weight="700">KernBridgeClient · Typed SDK</text>
+    <path d="M700 233V285" stroke="#67e8f9" stroke-width="3" marker-end="url(#arrow)"/>
+    <rect x="90" y="310" width="500" height="116" rx="18" fill="#0c2235" stroke="#22d3ee" stroke-width="2"/>
+    <text x="340" y="347" text-anchor="middle" fill="#67e8f9" font-size="14" letter-spacing="2">SERVICE / SCM</text><text x="340" y="380" text-anchor="middle" fill="#f3f8ff" font-size="25" font-weight="700">Device + IOCTL</text><text x="340" y="405" text-anchor="middle" fill="#a9c0d9" font-size="15">Conventional deployment and signed drivers</text>
+    <rect x="810" y="310" width="500" height="116" rx="18" fill="#17183a" stroke="#a78bfa" stroke-width="2"/>
+    <text x="1060" y="347" text-anchor="middle" fill="#c4b5fd" font-size="14" letter-spacing="2">KDMAPPER</text><text x="1060" y="380" text-anchor="middle" fill="#f3f8ff" font-size="25" font-weight="700">Section + Event</text><text x="1060" y="405" text-anchor="middle" fill="#c9bee6" font-size="15">Authorized research and lab environments</text>
+    <path d="M590 368H700V480" fill="none" stroke="#67e8f9" stroke-width="3" marker-end="url(#arrow)"/><path d="M810 368H700V480" fill="none" stroke="#a78bfa" stroke-width="3" marker-end="url(#arrow)"/>
+    <rect x="300" y="500" width="800" height="102" rx="18" fill="#10233b" stroke="url(#cyan)" stroke-width="2"/>
+    <text x="700" y="538" text-anchor="middle" fill="#67e8f9" font-size="14" letter-spacing="2">UNIFIED WDM CORE</text><text x="700" y="570" text-anchor="middle" fill="#f3f8ff" font-size="23" font-weight="700">Protocol · Validation · Dispatch · Lifecycle</text><text x="700" y="592" text-anchor="middle" fill="#a9c0d9" font-size="14">One primitive implementation serves both paths</text>
+  </g>
+</svg>

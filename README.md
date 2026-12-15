@@ -1,83 +1,55 @@
-# KernBridge
+![KernBridge — 一套协议，一个内核核心，两条完整链路](docs/assets/brand/kernbridge-banner.svg)
 
-> **Windows x64 kernel bridge with one protocol, one core, and two complete paths.**  
-> **Windows x64 内核桥接层：一套协议、一个核心、两条完整链路。**
+**中文** | [English](README.en.md)
 
-![C++](https://img.shields.io/badge/C%2B%2B-17-4c8daa?style=flat-square)
-![Windows](https://img.shields.io/badge/platform-Windows%20x64-0078d4?style=flat-square)
-![Protocol](https://img.shields.io/badge/protocol-v1-7c3aed?style=flat-square)
-![License](https://img.shields.io/badge/license-MIT-22c55e?style=flat-square)
+![C++17](https://img.shields.io/badge/C%2B%2B-17-4c8daa?style=flat-square) ![Windows x64](https://img.shields.io/badge/Windows-x64-0078d4?style=flat-square) ![Protocol v1](https://img.shields.io/badge/Protocol-v1-7c3aed?style=flat-square) ![MIT License](https://img.shields.io/badge/License-MIT-22c55e?style=flat-square)
 
-KernBridge is a typed user-mode SDK and WDM kernel core for authorized Windows systems work. It exposes one fixed wire protocol through two complete operating paths:
+**导航：** [项目亮点](#亮点) · [架构](#架构) · [快速开始](#快速开始) · [测试状态](#测试状态) · [完整文档](docs/README.md)
 
-KernBridge 面向经过授权的 Windows 系统开发，提供类型化用户态 SDK 和 WDM 内核核心。项目用一套固定 wire 协议同时支撑两条完整链路：
+**KernBridge** 是面向获准 Windows 系统开发的类型化用户态 SDK 与 WDM 内核桥接核心。它以同一份协议、校验器、派发逻辑和原语实现，支持两种加载及传输组合：
 
-| Load path / 加载入口 | Transport / 传输后端 | Typical use / 典型用途 |
+| 加载入口 | 传输后端 | 常见场景 |
 | --- | --- | --- |
-| Service / SCM | Device + IOCTL | Normal installation, signed driver environments / 常规安装、签名驱动环境 |
-| kdmapper | Section + Event | Manual mapping and lab environments / 手动映射、实验环境 |
+| Service / SCM | Device + IOCTL | 常规驱动部署与签名环境 |
+| kdmapper | Section + Event | 获准的研究与实验环境 |
 
-Both paths share the same protocol, validator, kernel primitives, lifecycle rules, and `KernBridgeClient` facade. The difference is isolated to the loader and transport boundary.
+两条链路共享 `KernBridgeClient` 门面和驱动核心。加载方式与传输方式在边界层切换，协议语义保持一致。
 
-两条链路共享同一协议、请求校验器、内核原语、生命周期规则和 `KernBridgeClient` 门面；差异收敛在加载器与传输层。
+> **许可**：KernBridge 原创代码采用 [MIT](LICENSE)。外部加载器输入和生成二进制文件仍受各自来源、许可及分发规则约束，详见[第三方声明](THIRD_PARTY_NOTICES.md)。
 
-## Why it is interesting / 项目亮点
+## 亮点
 
-- **One image, two entry modes / 一个镜像，两种入口** — one unified driver detects Service and kdmapper invocation shapes at `DriverEntry`.
-- **One source of truth / 单一事实来源** — `KbValidateRequest()` is compiled into both the kernel dispatch path and user-mode tests.
-- **Typed API / 类型化 API** — memory, process, thread, discovery, and lifecycle operations are exposed as named methods instead of a generic kernel-call surface.
-- **Stateful mock E2E / 有状态 mock E2E** — `Alloc → Write → Read → Query → Protect → Free` is verified as a real state chain with byte-for-byte readback.
-- **Lifecycle first / 生命周期优先** — timeout desynchronisation, Stop, reconnect, worker exit, and cleanup paths are tested explicitly.
-- **Packageable SDK / 可打包 SDK** — CMake Config-mode exports `KernBridge::Client`, `KernBridge::Loader`, and `KernBridge::Protocol`.
+- **统一核心**：Service/IOCTL 与 kdmapper/Section 共用固定 wire 协议、请求校验和内核原语。
+- **类型化 SDK**：通过明确的内存、进程、线程和生命周期方法表达操作。
+- **有状态测试**：Mock E2E 覆盖 `Alloc → Write → Read → Query → Protect → Free`，并逐字节验证读回结果。
+- **生命周期覆盖**：验证超时失步、Stop、重连、工作线程退出与清理路径。
+- **可消费构建**：CMake 导出 `KernBridge::Client`、`KernBridge::Loader` 和 `KernBridge::Protocol`。
 
-## Architecture / 架构
+## 架构
 
-```text
-                         +---------------------------+
-                         |   Typed user-mode SDK     |
-                         |   KernBridgeClient        |
-                         +-------------+-------------+
-                                       |
-                    +----------------+----------------+
-                    |                                 |
-             Device + IOCTL                    Section + Event
-             Service / SCM                     kdmapper
-                    |                                 |
-                    +----------------+----------------+
-                                     |
-                         +-----------v-----------+
-                         | Unified WDM driver    |
-                         | Protocol + Dispatch   |
-                         | Memory / Process /    |
-                         | Thread primitives    |
-                         +-----------------------+
+![KernBridge 统一核心架构](docs/assets/diagrams/system-architecture.zh.svg)
+
+| 目录 | 职责 |
+| --- | --- |
+| `include/kernbridge/` | 公共协议、客户端、传输与加载接口 |
+| `driver/`、`kernel/` | 统一驱动入口、派发和内核核心 |
+| `client/`、`loader/` | 用户态 SDK、双传输与双加载门面 |
+| `tests/` | 单元、集成、Mock E2E 与实机 E2E 工具 |
+| `docs/` | 架构、协议、测试覆盖与范围说明 |
+
+## 快速开始
+
+### 构建用户态 SDK 与测试
+
+需要 Windows x64、Visual Studio 2022 C++ 工具、CMake 3.24+ 和 Ninja。源码构建不要求仓库内已有生成的驱动镜像。
+
+```powershell
+cmd /c tools\build\build_user.bat
 ```
 
-```text
-include/kernbridge/     Public protocol, client, transport, loader headers
-kernel/                  Shared WDM core and primitive implementations
-driver/unified/          One DriverEntry for both load paths
-client/                  IOCTL and Section transports
-loader/                  ServiceLoader, KdMapperLoader, embedded bootstrap
-tests/                   Unit, integration, mock E2E, and live E2E runner
-tools/                   CLI tools and build scripts
-docs/                    Architecture, protocol, audit, and test coverage
-```
+脚本会自动定位 Visual Studio，并构建 SDK、工具、单元测试、Section 集成测试和 Mock E2E。
 
-## Test status / 测试状态
-
-The repository has a layered test system. The default CTest suite is deterministic and does not load a real driver; live kernel behavior remains a separate privileged verification stage.
-
-仓库采用分层测试。默认 CTest 是确定性的用户态测试，不加载真实驱动；真实内核语义仍需要独立的提权验证阶段。
-
-| Layer / 层 | Coverage / 覆盖 | Local result / 本地结果 |
-| --- | --- | --- |
-| Unit / 单元 | Protocol ABI, request bounds, dispatch routing, client guards, loader state, transport failures | Pass; 2 permission-gated cases may skip / 通过；2 个权限相关用例可能跳过 |
-| Section integration / Section 集成 | Real Section/Event worker, Stop, worker exit, reconnect behavior | Pass |
-| Mock E2E / Mock 端到端 | 21 cases including malformed wire requests and stateful memory chain | Pass |
-| Live E2E / 实机端到端 | Service + IOCTL and kdmapper + Section against a real driver | Requires an elevated Windows test host |
-
-Run the user-mode suite:
+也可以直接使用 CMake：
 
 ```powershell
 cmake -S . -B build\user -G Ninja -DCMAKE_BUILD_TYPE=Release `
@@ -87,38 +59,18 @@ cmake --build build\user
 ctest --test-dir build\user --output-on-failure
 ```
 
-When generated embedded images are present, configure with `-DKB_REQUIRE_EMBEDDED_IMAGES=ON`. The embedded image contract test is then added automatically.
+### 构建驱动
 
-存在生成的嵌入镜像时，使用 `-DKB_REQUIRE_EMBEDDED_IMAGES=ON`；此时会自动加入嵌入镜像契约测试。
-
-On December 15, 2026, the local 22-test run completed with 20 passed, 2 permission-gated skips, and 0 failures. See [docs/TEST-COVERAGE.md](docs/TEST-COVERAGE.md) for the completeness assessment and live-only risks.
-
-2026 年 12 月 15 日，本地 22 项测试运行结果为 20 项通过、2 项因权限跳过、0 项失败。测试完整性评估和实机验证限制见 [docs/TEST-COVERAGE.md](docs/TEST-COVERAGE.md)。
-
-## Build / 构建
-
-### User-mode SDK / 用户态 SDK
-
-```powershell
-cmd /c tools\build\build_user.bat
-```
-
-The script locates Visual Studio 2022 and builds the SDK, tools, unit tests, Section integration test, and mock E2E. Install the MSVC x64 tools, CMake 3.24+, and Ninja. A clean checkout without generated driver images still builds the source-only SDK; embedded live loading requires generated images.
-
-该脚本会自动定位 Visual Studio 2022，并构建 SDK、工具、单元测试、Section 集成测试和 mock E2E。需要安装 MSVC x64 工具、CMake 3.24+ 和 Ninja。干净 checkout 即使没有生成的驱动镜像也能构建源码版 SDK；嵌入式实机加载需要额外生成镜像。
-
-### Driver and embedded images / 驱动与嵌入镜像
+驱动构建需要兼容的 Windows Driver Kit (WDK)：
 
 ```powershell
 cmd /c tools\build\build_core.bat
 cmd /c tools\build\build_drivers.bat
 ```
 
-The driver build requires a compatible WDK. To embed the resulting driver with an external, deployment-approved loader image, set `KB_LOADER_EXE` to that executable before running `build_drivers.bat`. The repository does not commit generated `.sys`, `.pdb`, `km.exe`, or generated C arrays.
+如需嵌入外部批准的加载器镜像，请在运行驱动构建脚本前设置 `KB_LOADER_EXE`。生成的 `.sys`、`.pdb`、`km.exe` 和嵌入字节数组不纳入源码仓库。
 
-驱动构建需要兼容的 WDK。若要将驱动和外部批准的加载器镜像一起嵌入，请在运行 `build_drivers.bat` 前将 `KB_LOADER_EXE` 设为该可执行文件路径。仓库不提交生成的 `.sys`、`.pdb`、`km.exe` 或 C 字节数组。
-
-## SDK example / SDK 示例
+## SDK 示例
 
 ```cpp
 #include <kernbridge/client.hpp>
@@ -126,10 +78,9 @@ The driver build requires a compatible WDK. To embed the resulting driver with a
 
 kernbridge::EmbeddedSession session;
 kernbridge::LoadReport report;
-
 if (!kernbridge::EnsureEmbeddedDriver(
         kernbridge::LoadBackendKind::Service, L"KernBridge", &report, &session)) {
-    // report.error
+    // Inspect report.error
 }
 
 auto transport = kernbridge::MakeIoctlTransport();
@@ -140,40 +91,34 @@ if (client.Connect()) {
 }
 ```
 
-The same client can use `MakeSectionTransport()` after a kdmapper load. The public API remains typed and transport-agnostic.
+kdmapper 加载后可使用 `MakeSectionTransport()`；客户端 API 和协议语义保持相同。
 
-kdmapper 加载后可以将 transport 换成 `MakeSectionTransport()`；公共 API 仍然保持类型化，并且与传输后端解耦。
+## 测试状态
 
-## Scope and boundaries / 范围与边界
+默认 CTest 和 Mock E2E 验证确定性的用户态行为，不会加载真实驱动。实机内核行为需要独立的提权 Windows 测试环境。
 
-KernBridge supports bounded process, memory, and thread primitives through explicit protocol commands. It does not expose an unrestricted kernel-call API or undefined pointer dereferences.
+| 测试层 | 覆盖内容 | 状态 |
+| --- | --- | --- |
+| 单元测试 | 协议 ABI、请求边界、命令路由、客户端与加载状态 | 通过；两个全局命名对象用例可能因权限跳过 |
+| Section 集成 | 真实 Section/Event 工作线程、Stop、退出与重连 | 通过 |
+| Mock E2E | 畸形请求、状态链与读回校验 | 通过 |
+| 实机 E2E | Service + IOCTL、kdmapper + Section 与真实内核原语 | 需要专用提权主机，尚未完成 |
 
-KernBridge 支持受协议约束的进程、内存和线程原语，不提供无限制的 kernel-call 接口，也不允许未定义的指针解引用。
+2026 年 12 月 15 日，本地 22 项 CTest 结果为 20 项通过、2 项权限相关跳过、0 项失败。详见[测试覆盖评估](docs/TEST-COVERAGE.md)及[实机 E2E 记录](docs/LIVE-E2E-2026-12-15.md)。
 
-Service/IOCTL and kdmapper/Section support are core features. Signing, vulnerable-driver supply, host policy, and production deployment approval belong to the deployment environment. See [docs/WORK-SCOPE.md](docs/WORK-SCOPE.md) and [docs/DUAL-LOAD-ARCHITECTURE.md](docs/DUAL-LOAD-ARCHITECTURE.md).
+## 范围与安全边界
 
-Service/IOCTL 与 kdmapper/Section 都是核心能力；签名、易受攻击驱动供应、主机策略和生产部署审批属于部署环境。详见 [docs/WORK-SCOPE.md](docs/WORK-SCOPE.md) 与 [docs/DUAL-LOAD-ARCHITECTURE.md](docs/DUAL-LOAD-ARCHITECTURE.md)。
+KernBridge 将进程、内存和线程操作限制在明确的协议命令与输入边界内，不提供通用 kernel-call 接口或任意地址解引用。Service/IOCTL 和 kdmapper/Section 都是项目支持的核心路径；签名策略、外部加载器来源和生产部署审批由部署环境决定。
 
-Use the project only on systems and processes you own or are explicitly authorized to test.
+仅在你拥有或明确获准测试的系统和进程上使用本项目。更多信息见[项目范围](docs/WORK-SCOPE.md)与[双加载架构](docs/DUAL-LOAD-ARCHITECTURE.md)。
 
-仅在你拥有或明确获准测试的系统和进程上使用本项目。
+## 文档
 
-## Documentation / 文档
+- [文档目录](docs/README.md) · [测试覆盖](docs/TEST-COVERAGE.md) · [测试计划](docs/TEST-PLAN.md)
+- [架构](docs/architecture.md) · [双加载架构](docs/DUAL-LOAD-ARCHITECTURE.md) · [统一驱动与嵌入镜像](docs/UNIFIED-DRIVER-AND-EMBED.md)
+- [协议](docs/protocol.md) · [原语覆盖](docs/PRIMITIVE-COVERAGE.md) · [命名规则](docs/AUTO-NAMING.md)
+- [审计记录](docs/AUDIT-2026-12-14.md) · [贡献指南](CONTRIBUTING.md) · [第三方声明](THIRD_PARTY_NOTICES.md)
 
-- [Test coverage / 测试覆盖](docs/TEST-COVERAGE.md)
-- [Test plan / 测试计划](docs/TEST-PLAN.md)
-- [Architecture / 架构](docs/architecture.md)
-- [Dual-load architecture / 双加载架构](docs/DUAL-LOAD-ARCHITECTURE.md)
-- [Protocol / 协议](docs/protocol.md)
-- [Unified driver and embedded images / 统一驱动与嵌入镜像](docs/UNIFIED-DRIVER-AND-EMBED.md)
-- [Audit / 审计](docs/AUDIT-2026-12-14.md)
-- [Contributing / 贡献指南](CONTRIBUTING.md)
-- [Third-party notices / 第三方声明](THIRD_PARTY_NOTICES.md)
+## 许可证
 
-## License / 许可证
-
-Original KernBridge source is released under the MIT License. Optional generated binaries and external loader inputs remain subject to their own licenses and distribution rules.
-
-KernBridge 原创源码采用 MIT 协议。可选的生成二进制文件和外部加载器输入仍受其各自许可证与分发规则约束。
-
-See [LICENSE](LICENSE).
+KernBridge 原创源码以 MIT 许可证发布。查看 [LICENSE](LICENSE)。
