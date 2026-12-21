@@ -2,6 +2,12 @@
 /bin/
 /obj/
 /out/
+
+# Prebuilt SDK bundles and handoff archives are release artifacts, not source.
+# Regenerate them from the current tree; never mix them into source commits.
+/sdk/
+/dist/
+
 *.user
 *.suo
 *.sys
