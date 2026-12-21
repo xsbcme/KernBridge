@@ -27,6 +27,30 @@ static NTSTATUS ResolveProcess(HANDLE pid, PEPROCESS* process)
     return PsLookupProcessByProcessId(pid, process);
 }
 
+NTSTATUS KbProcessIdentity(HANDLE pid, KB_PROCESS_IDENTITY* info)
+{
+    PEPROCESS process = NULL;
+    PUCHAR image_name;
+    NTSTATUS status;
+
+    if (info == NULL) return STATUS_INVALID_PARAMETER;
+    status = ResolveProcess(pid, &process);
+    if (!NT_SUCCESS(status)) return status;
+
+    RtlZeroMemory(info, sizeof(*info));
+    info->pid = (ULONG)(ULONG_PTR)pid;
+    info->parent_pid = (ULONG)(ULONG_PTR)PsGetProcessInheritedFromUniqueProcessId(process);
+    info->session_id = (ULONG)PsGetProcessSessionId(process);
+    image_name = PsGetProcessImageFileName(process);
+    if (image_name != NULL) RtlCopyMemory(info->image_name, image_name,
+                                          sizeof(info->image_name) - 1);
+    info->image_base = (UINT64)(ULONG_PTR)PsGetProcessSectionBaseAddress(process);
+    info->peb = (UINT64)(ULONG_PTR)PsGetProcessPeb(process);
+    info->create_time = (UINT64)PsGetProcessCreateTimeQuadPart(process);
+    ObDereferenceObject(process);
+    return STATUS_SUCCESS;
+}
+
 /* Obtain a kernel handle to a process object. OBJ_KERNEL_HANDLE survives the
    creating thread exiting, which matters for kdmapper's transient loader. */
 static NTSTATUS OpenProcessObject(PEPROCESS process, ACCESS_MASK access, HANDLE* handle)
@@ -255,6 +279,82 @@ NTSTATUS KbModuleEnum(HANDLE pid, void* output, ULONG capacity, ULONG* used)
 }
 
 /* ------------------------------------------------------------------ */
+/* Region enumeration -- one query per VAD region, preserving the same   */
+/* stable KB_REGION_INFO layout returned by QueryRegion.                 */
+/* ------------------------------------------------------------------ */
+NTSTATUS KbRegionEnum(HANDLE pid, UINT64 start, void* output, ULONG capacity,
+                      ULONG* used, UINT64* next_address)
+{
+    PEPROCESS process = NULL;
+    HANDLE process_handle = NULL;
+    NTSTATUS status;
+    ULONG count = 0;
+    ULONG limit = capacity / (ULONG)sizeof(KB_REGION_INFO);
+    UINT64 address = start == 0 ? KB_REGION_ENUM_START : start;
+
+    if (used == NULL || next_address == NULL) return STATUS_INVALID_PARAMETER;
+    *used = 0;
+    *next_address = 0;
+    if (output == NULL || limit == 0 || limit > KB_MAX_REGION_ENTRIES ||
+        (capacity % sizeof(KB_REGION_INFO)) != 0 ||
+        address < KB_REGION_ENUM_START || address >= KB_REGION_ENUM_LIMIT) {
+        return STATUS_INVALID_PARAMETER;
+    }
+    status = ResolveProcess(pid, &process);
+    if (!NT_SUCCESS(status)) return status;
+    status = OpenProcessObject(process, KB_PROCESS_QUERY_INFORMATION, &process_handle);
+    if (!NT_SUCCESS(status)) {
+        ObDereferenceObject(process);
+        return status;
+    }
+
+    while (count < limit && address < KB_REGION_ENUM_LIMIT) {
+        KB_VAD_MBI mbi;
+        KB_REGION_INFO entry;
+        SIZE_T returned = 0;
+        UINT64 base, end;
+
+        RtlZeroMemory(&mbi, sizeof(mbi));
+        status = ZwQueryVirtualMemory(process_handle, (PVOID)(ULONG_PTR)address,
+                                      MemoryBasicInformation, &mbi,
+                                      sizeof(mbi), &returned);
+        if (!NT_SUCCESS(status)) break;
+        base = (UINT64)(ULONG_PTR)mbi.BaseAddress;
+        end = base + (UINT64)mbi.RegionSize;
+        /* A queried region must contain the cursor and make forward progress.
+           Never convert a failed query or a malformed region into success. */
+        if (returned < sizeof(mbi) || base > address || mbi.RegionSize == 0 ||
+            end <= address || end < base || end > KB_REGION_ENUM_LIMIT) {
+            status = STATUS_UNSUCCESSFUL;
+            break;
+        }
+        RtlZeroMemory(&entry, sizeof(entry));
+        entry.base_address = base;
+        entry.allocation_base = (UINT64)(ULONG_PTR)mbi.AllocationBase;
+        entry.region_size = (UINT64)mbi.RegionSize;
+        entry.state = mbi.State;
+        entry.protect = mbi.Protect;
+        entry.type = mbi.Type;
+        RtlCopyMemory((PUCHAR)output + count * (ULONG)sizeof(entry), &entry, sizeof(entry));
+        ++count;
+        address = end;
+    }
+
+    ZwClose(process_handle);
+    ObDereferenceObject(process);
+    if (!NT_SUCCESS(status) && count != 0 &&
+        (status == STATUS_INVALID_ADDRESS || status == STATUS_NO_MORE_ENTRIES ||
+         status == STATUS_NOT_FOUND)) {
+        status = STATUS_SUCCESS;
+    }
+    if (NT_SUCCESS(status)) {
+        *used = count * (ULONG)sizeof(KB_REGION_INFO);
+        *next_address = address < KB_REGION_ENUM_LIMIT ? address : 0;
+    }
+    return status;
+}
+
+/* ------------------------------------------------------------------ */
 /* Thread enumeration: ZwGetNextThread is exported on all x64 Windows.   */
 /* It returns handles; thread id comes from ThreadBasicInformation.      */
 /* ------------------------------------------------------------------ */
@@ -325,6 +425,52 @@ NTSTATUS KbThreadEnum(HANDLE pid, void* output, ULONG capacity, ULONG* used)
 
     *used = count * (ULONG)sizeof(KB_THREAD_ENTRY);
     return status;
+}
+
+NTSTATUS KbThreadInfo(HANDLE pid, HANDLE tid, KB_THREAD_INFO* info)
+{
+    PEPROCESS process = NULL;
+    PETHREAD thread = NULL;
+    HANDLE thread_handle = NULL;
+    KB_THREAD_BASIC_INFORMATION basic;
+    ULONG_PTR start = 0;
+    NTSTATUS status;
+
+    if (info == NULL || tid == 0) return STATUS_INVALID_PARAMETER;
+    status = ResolveThread(pid, tid, &process, &thread);
+    if (!NT_SUCCESS(status)) return status;
+    ObDereferenceObject(process);
+
+    status = ObOpenObjectByPointer(thread, OBJ_KERNEL_HANDLE, NULL,
+                                   KB_THREAD_QUERY_INFORMATION,
+                                   NULL, KernelMode, &thread_handle);
+    if (!NT_SUCCESS(status)) {
+        ObDereferenceObject(thread);
+        return status;
+    }
+
+    RtlZeroMemory(&basic, sizeof(basic));
+    status = ZwQueryInformationThread(thread_handle, ThreadBasicInformation,
+                                      &basic, sizeof(basic), NULL);
+    if (NT_SUCCESS(status)) {
+        status = ZwQueryInformationThread(thread_handle,
+                                          ThreadQuerySetWin32StartAddress,
+                                          &start, sizeof(start), NULL);
+    }
+    ZwClose(thread_handle);
+    ObDereferenceObject(thread);
+    if (!NT_SUCCESS(status)) return status;
+
+    RtlZeroMemory(info, sizeof(*info));
+    info->tid = (ULONG)(ULONG_PTR)basic.ClientId.UniqueThread;
+    info->pid = (ULONG)(ULONG_PTR)basic.ClientId.UniqueProcess;
+    info->exit_status = (LONG)basic.ExitStatus;
+    info->teb = (UINT64)(ULONG_PTR)basic.TebBaseAddress;
+    info->start_address = (UINT64)start;
+    info->affinity_mask = (UINT64)basic.AffinityMask;
+    info->priority = basic.Priority;
+    info->base_priority = basic.BasePriority;
+    return STATUS_SUCCESS;
 }
 
 /* ------------------------------------------------------------------ */
@@ -493,6 +639,191 @@ done:
     view->seg_cs = (UINT32)context.SegCs;
     view->seg_ss = (UINT32)context.SegSs;
     return STATUS_SUCCESS;
+}
+
+/* ------------------------------------------------------------------ */
+/* SetContext: mirror of KbGetContext. PsSetContextThread(UserMode) probes
+   CONTEXT as a user-mode address, so the buffer must live in the target. We
+   first capture the live full CONTEXT there, overlay only the integer/control
+   fields the wire view carries, then write it back. XMM/FPU state is preserved
+   from the live capture -- the 160-byte KB_CONTEXT_VIEW has no XMM fields, and
+   zeroing them would corrupt a thread that uses vector registers.            */
+/* ------------------------------------------------------------------ */
+NTSTATUS KbSetContext(HANDLE pid, HANDLE tid, const KB_CONTEXT_VIEW* view)
+{
+    PEPROCESS process = NULL;
+    PEPROCESS current = NULL;
+    PETHREAD thread = NULL;
+    HANDLE process_handle = NULL;
+    PVOID user_context = NULL;
+    SIZE_T alloc_size = sizeof(CONTEXT);
+    SIZE_T free_size = 0;
+    SIZE_T copied = 0;
+    CONTEXT context;
+    KAPC_STATE apc;
+    NTSTATUS status;
+    BOOLEAN suspended = FALSE;
+
+    if (view == NULL || tid == 0) return STATUS_INVALID_PARAMETER;
+    status = ResolveThread(pid, tid, &process, &thread);
+    if (!NT_SUCCESS(status)) return status;
+
+    PsSuspendProcess(process);
+    suspended = TRUE;
+
+    status = OpenProcessObject(process,
+                               KB_PROCESS_QUERY_INFORMATION |
+                               KB_PROCESS_VM_OPERATION |
+                               KB_PROCESS_VM_READ |
+                               KB_PROCESS_VM_WRITE,
+                               &process_handle);
+    if (!NT_SUCCESS(status)) goto done;
+
+    /* Allocate the user-mode CONTEXT buffer in the target, as GetContext does. */
+    status = ZwAllocateVirtualMemory(process_handle, &user_context, 0,
+                                     &alloc_size, MEM_COMMIT, PAGE_READWRITE);
+    if (!NT_SUCCESS(status)) goto close_process;
+
+    current = PsGetCurrentProcess();
+    RtlZeroMemory(&context, sizeof(context));
+    context.ContextFlags = CONTEXT_FULL;
+    status = MmCopyVirtualMemory(current, &context, process, user_context,
+                                 sizeof(context), KernelMode, &copied);
+    if (!NT_SUCCESS(status)) goto free_context;
+    if (copied != sizeof(context)) { status = STATUS_PARTIAL_COPY; goto free_context; }
+
+    KeStackAttachProcess(process, &apc);
+    status = PsGetContextThread(thread, (PCONTEXT)user_context, UserMode);
+    KeUnstackDetachProcess(&apc);
+    if (!NT_SUCCESS(status)) goto free_context;
+
+    RtlZeroMemory(&context, sizeof(context));
+    status = MmCopyVirtualMemory(process, user_context, current, &context,
+                                 sizeof(context), KernelMode, &copied);
+    if (!NT_SUCCESS(status)) goto free_context;
+    if (copied != sizeof(context)) { status = STATUS_PARTIAL_COPY; goto free_context; }
+
+    /* Overlay only integer/control fields from the wire view. Everything the
+       view does not describe (XMM0-15, FPU, debug regs) stays as captured. */
+    context.ContextFlags = CONTEXT_CONTROL | CONTEXT_INTEGER;
+    context.Rip    = view->rip;
+    context.Rsp    = view->rsp;
+    context.Rbp    = view->rbp;
+    context.Rax    = view->rax;
+    context.Rbx    = view->rbx;
+    context.Rcx    = view->rcx;
+    context.Rdx    = view->rdx;
+    context.Rsi    = view->rsi;
+    context.Rdi    = view->rdi;
+    context.R8     = view->r8;
+    context.R9     = view->r9;
+    context.R10    = view->r10;
+    context.R11    = view->r11;
+    context.R12    = view->r12;
+    context.R13    = view->r13;
+    context.R14    = view->r14;
+    context.R15    = view->r15;
+    context.EFlags = (ULONG)view->eflags;
+    context.SegCs  = (USHORT)view->seg_cs;
+    context.SegSs  = (USHORT)view->seg_ss;
+
+    /* Write the overlaid CONTEXT back into the target's user buffer. */
+    status = MmCopyVirtualMemory(current, &context, process, user_context,
+                                 sizeof(context), KernelMode, &copied);
+    if (!NT_SUCCESS(status)) goto free_context;
+    if (copied != sizeof(context)) { status = STATUS_PARTIAL_COPY; goto free_context; }
+
+    KeStackAttachProcess(process, &apc);
+    status = PsSetContextThread(thread, (PCONTEXT)user_context, UserMode);
+    KeUnstackDetachProcess(&apc);
+
+free_context:
+    if (user_context != NULL) {
+        free_size = 0;
+        ZwFreeVirtualMemory(process_handle, &user_context, &free_size, MEM_RELEASE);
+    }
+close_process:
+    if (process_handle != NULL) ZwClose(process_handle);
+done:
+    if (suspended) PsResumeProcess(process);
+    ObDereferenceObject(thread);
+    ObDereferenceObject(process);
+    return status;
+}
+
+/* ------------------------------------------------------------------ */
+/* StashContext: capture the full amd64 CONTEXT and copy it verbatim into a
+   caller-supplied user VA of the target. The resume stub calls NtContinue with
+   this address, so it must be the real CONTEXT layout (not KB_CONTEXT_VIEW).
+   Keeping the copy kernel-side avoids putting a 1232-byte SDK struct on the
+   wire, which would drift with SDK versions.                              */
+/* ------------------------------------------------------------------ */
+NTSTATUS KbStashContext(HANDLE pid, HANDLE tid, UINT64 user_va)
+{
+    PEPROCESS process = NULL;
+    PEPROCESS current = NULL;
+    PETHREAD thread = NULL;
+    HANDLE process_handle = NULL;
+    PVOID user_context = NULL;
+    SIZE_T alloc_size = sizeof(CONTEXT);
+    SIZE_T free_size = 0;
+    SIZE_T copied = 0;
+    CONTEXT context;
+    KAPC_STATE apc;
+    NTSTATUS status;
+    BOOLEAN suspended = FALSE;
+
+    if (user_va == 0) return STATUS_INVALID_PARAMETER;
+    status = ResolveThread(pid, tid, &process, &thread);
+    if (!NT_SUCCESS(status)) return status;
+
+    PsSuspendProcess(process);
+    suspended = TRUE;
+
+    status = OpenProcessObject(process,
+                               KB_PROCESS_QUERY_INFORMATION |
+                               KB_PROCESS_VM_OPERATION |
+                               KB_PROCESS_VM_READ |
+                               KB_PROCESS_VM_WRITE,
+                               &process_handle);
+    if (!NT_SUCCESS(status)) goto done;
+
+    status = ZwAllocateVirtualMemory(process_handle, &user_context, 0,
+                                     &alloc_size, MEM_COMMIT, PAGE_READWRITE);
+    if (!NT_SUCCESS(status)) goto close_process;
+
+    current = PsGetCurrentProcess();
+    RtlZeroMemory(&context, sizeof(context));
+    context.ContextFlags = CONTEXT_FULL;
+    status = MmCopyVirtualMemory(current, &context, process, user_context,
+                                 sizeof(context), KernelMode, &copied);
+    if (!NT_SUCCESS(status)) goto free_context;
+    if (copied != sizeof(context)) { status = STATUS_PARTIAL_COPY; goto free_context; }
+
+    KeStackAttachProcess(process, &apc);
+    status = PsGetContextThread(thread, (PCONTEXT)user_context, UserMode);
+    KeUnstackDetachProcess(&apc);
+    if (!NT_SUCCESS(status)) goto free_context;
+
+    /* Copy the complete CONTEXT to the caller's buffer, both in the target. */
+    status = MmCopyVirtualMemory(process, user_context, process,
+                                 (PVOID)(ULONG_PTR)user_va, sizeof(context),
+                                 KernelMode, &copied);
+    if (!NT_SUCCESS(status)) goto free_context;
+    if (copied != sizeof(context)) status = STATUS_PARTIAL_COPY;
+
+free_context:
+    if (user_context != NULL) {
+        free_size = 0;
+        ZwFreeVirtualMemory(process_handle, &user_context, &free_size, MEM_RELEASE);
+    }
+close_process:
+    if (process_handle != NULL) ZwClose(process_handle);
+done:
+    if (suspended) PsResumeProcess(process);
+    ObDereferenceObject(thread);
+    ObDereferenceObject(process);
+    return status;
 }
 
 /* ------------------------------------------------------------------ */

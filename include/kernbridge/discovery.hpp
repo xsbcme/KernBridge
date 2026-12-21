@@ -26,7 +26,7 @@ bool DiscoverSessions(std::vector<SessionTags>* out, std::string* error);
    answers. Use this to bind to the genuinely live worker, not just a name. */
 bool DiscoverLiveSession(SessionTags* out, std::string* error);
 
-/* Send KbCmdStop to the live session and wait for its objects to disappear.
+/* Send KbDrvCmdStop to the live session and wait for its objects to disappear.
    This retires the old worker before a new driver image is mapped, which is
    what prevents repeated kdmapper loads from stacking live workers. */
 bool StopLiveSession(uint32_t timeout_ms, std::string* error);

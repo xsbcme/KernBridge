@@ -37,7 +37,7 @@ bool CreateNamed(HANDLE* out, bool is_section, const wchar_t* name,
 constexpr uint32_t kMemCommit = 0x1000u;
 constexpr uint32_t kMemPrivate = 0x20000u;
 
-/* Stand-in for a fixed kernel function address. KbCmdCall does no symbolic
+/* Stand-in for a fixed kernel function address. KbDrvCmdCallKernel does no symbolic
    resolution: the fake worker recognises this one VA and computes a known
    result so E2E can verify the whole wire round trip. */
 constexpr uint64_t kFakeKernelFn = 0xFFFFF80001234100ull;
@@ -73,26 +73,28 @@ int32_t FakeSectionWorker::Dispatch(KB_HEADER* h, unsigned char* data,
 
     stats_.commands.fetch_add(1);
 
-    if (h->out_capacity != 0 && !KbCmdUsesDataRegionAsInput(h->cmd)) {
+    if (h->out_capacity != 0 && !KbDrvUsesDataRegionAsInput(h->cmd)) {
         std::memset(data, 0, h->out_capacity);
     }
 
     switch (h->cmd) {
-    case KbCmdPing:
+    case KbDrvCmdPing:
         break;
 
-    case KbCmdVersion: {
+    case KbDrvCmdVersion: {
         KERNBRIDGE_VERSION_INFO info{};
         info.magic = KERNBRIDGE_PROTOCOL_MAGIC;
         info.version = KERNBRIDGE_PROTOCOL_VERSION;
         info.structure_size = static_cast<uint16_t>(sizeof(info));
-        info.capabilities = KB_CAP_MEMORY | KB_CAP_PROCESS | KB_CAP_THREAD | KB_CAP_SECTION;
+        info.capabilities = KB_CAP_MEMORY | KB_CAP_PROCESS | KB_CAP_THREAD | KB_CAP_SECTION |
+                             KB_CAP_PROCESS_DETAIL | KB_CAP_REGION_ENUM |
+                             KB_CAP_THREAD_DETAIL;
         std::memcpy(data, &info, sizeof(info));
         *used = sizeof(info);
         break;
     }
 
-    case KbCmdRead: {
+    case KbDrvCmdReadMemory: {
         /* Bounds were checked by KbValidateRequest. A read of an address that
            was never allocated (or was freed) must fail: a real kernel would
            surface STATUS_ACCESS_VIOLATION here. */
@@ -104,7 +106,7 @@ int32_t FakeSectionWorker::Dispatch(KB_HEADER* h, unsigned char* data,
         break;
     }
 
-    case KbCmdWrite: {
+    case KbDrvCmdWriteMemory: {
         LocatedRegion loc = FindRegion(h->p1, h->p2);
         if (loc.region == nullptr) return KB_STATUS_ACCESS_VIOLATION;
         std::memcpy(loc.region->bytes.data() + (h->p1 - loc.base),
@@ -113,7 +115,7 @@ int32_t FakeSectionWorker::Dispatch(KB_HEADER* h, unsigned char* data,
         break;
     }
 
-    case KbCmdQuery: {
+    case KbDrvCmdQueryRegion: {
         LocatedRegion loc = FindRegion(h->p1, 1);
         if (loc.region == nullptr) return KB_STATUS_ACCESS_VIOLATION;
         KB_REGION_INFO info{};
@@ -128,7 +130,7 @@ int32_t FakeSectionWorker::Dispatch(KB_HEADER* h, unsigned char* data,
         break;
     }
 
-    case KbCmdProtect: {
+    case KbDrvCmdProtectMemory: {
         LocatedRegion loc = FindRegion(h->p1, h->p2);
         if (loc.region == nullptr) return KB_STATUS_ACCESS_VIOLATION;
         /* Wire contract: p3 carries the new protection in, old protection out
@@ -139,7 +141,7 @@ int32_t FakeSectionWorker::Dispatch(KB_HEADER* h, unsigned char* data,
         break;
     }
 
-    case KbCmdAlloc: {
+    case KbDrvCmdAllocMemory: {
         const uint64_t base = next_base_;
         next_base_ += 0x20000ull;
         Region region;
@@ -152,7 +154,7 @@ int32_t FakeSectionWorker::Dispatch(KB_HEADER* h, unsigned char* data,
         break;
     }
 
-    case KbCmdFree: {
+    case KbDrvCmdFreeMemory: {
         LocatedRegion loc = FindRegion(h->p1, 1);
         if (loc.region == nullptr) return KB_STATUS_INVALID_PARAMETER;
         regions_.erase(loc.base);
@@ -160,7 +162,7 @@ int32_t FakeSectionWorker::Dispatch(KB_HEADER* h, unsigned char* data,
         break;
     }
 
-    case KbCmdThread: {
+    case KbDrvCmdCreateThread: {
         /* Mirror the kernel's bottom-layer guard: a thread entry point must
            be a user VA. A kernel-range start cannot execute in user mode and
            would fault the new thread, so reject it before creating one. */
@@ -175,7 +177,7 @@ int32_t FakeSectionWorker::Dispatch(KB_HEADER* h, unsigned char* data,
         break;
     }
 
-    case KbCmdProcInfo: {
+    case KbDrvCmdProcInfo: {
         KB_PROC_INFO proc{};
         proc.image_base = 0x0000000140000000ull;
         proc.peb = 0x00007FF000001000ull;
@@ -187,7 +189,22 @@ int32_t FakeSectionWorker::Dispatch(KB_HEADER* h, unsigned char* data,
         break;
     }
 
-    case KbCmdModuleEnum: {
+    case KbDrvCmdProcessIdentity: {
+        KB_PROCESS_IDENTITY identity{};
+        identity.pid = static_cast<uint32_t>(h->p0);
+        identity.parent_pid = 1;
+        identity.session_id = 1;
+        identity.image_base = 0x0000000140000000ull;
+        identity.peb = 0x00007FF000001000ull;
+        identity.create_time = 1;
+        const char image[] = "mock.exe";
+        std::memcpy(identity.image_name, image, sizeof(image));
+        std::memcpy(data, &identity, sizeof(identity));
+        *used = sizeof(identity);
+        break;
+    }
+
+    case KbDrvCmdModuleEnum: {
         const ULONG count = 2;
         for (ULONG i = 0; i < count; ++i) {
             KB_MODULE_ENTRY module{};
@@ -203,7 +220,41 @@ int32_t FakeSectionWorker::Dispatch(KB_HEADER* h, unsigned char* data,
         break;
     }
 
-    case KbCmdThreadEnum: {
+    case KbDrvCmdRegionEnum: {
+        ULONG count = 0;
+        const uint64_t cursor = h->p1 == 0 ? KB_REGION_ENUM_START : h->p1;
+        uint64_t next = cursor;
+        auto append_region = [&](uint64_t base, uint64_t size, uint32_t state,
+                                 uint32_t protect, uint32_t type) {
+            if (count * sizeof(KB_REGION_INFO) + sizeof(KB_REGION_INFO) > h->out_capacity ||
+                size == 0) return false;
+            KB_REGION_INFO info{};
+            info.base_address = base;
+            info.allocation_base = type == kMemPrivate ? base : 0;
+            info.region_size = size;
+            info.state = state;
+            info.protect = protect;
+            info.type = type;
+            std::memcpy(data + count * sizeof(KB_REGION_INFO), &info, sizeof(info));
+            ++count;
+            next = base + size;
+            return true;
+        };
+        for (const auto& entry : regions_) {
+            if (entry.first + entry.second.size <= cursor) continue;
+            const uint64_t free_end = entry.first;
+            if (next < free_end && !append_region(next, free_end - next, 0, 0, 0)) break;
+            if (!append_region(entry.first, entry.second.size, kMemCommit,
+                               entry.second.protect, kMemPrivate)) break;
+        }
+        if (count == 0) append_region(cursor, KB_REGION_ENUM_LIMIT - cursor, 0, 0, 0);
+        if (next >= KB_REGION_ENUM_LIMIT) next = 0;
+        h->p1 = next;
+        *used = count * sizeof(KB_REGION_INFO);
+        break;
+    }
+
+    case KbDrvCmdThreadEnum: {
         std::vector<KB_THREAD_ENTRY> list;
         list.reserve(threads_.size() + 2);
         list.push_back(KB_THREAD_ENTRY{1000, static_cast<uint32_t>(h->p0),
@@ -223,7 +274,21 @@ int32_t FakeSectionWorker::Dispatch(KB_HEADER* h, unsigned char* data,
         break;
     }
 
-    case KbCmdGetContext: {
+    case KbDrvCmdThreadInfo: {
+        KB_THREAD_INFO info{};
+        info.tid = static_cast<uint32_t>(h->p1);
+        info.pid = static_cast<uint32_t>(h->p0);
+        auto it = threads_.find(info.tid);
+        info.start_address = it != threads_.end() ? it->second : 0x00007FF000001234ull;
+        info.teb = 0x0000000000120000ull;
+        info.priority = 8;
+        info.base_priority = 8;
+        std::memcpy(data, &info, sizeof(info));
+        *used = sizeof(info);
+        break;
+    }
+
+    case KbDrvCmdGetContext: {
         KB_CONTEXT_VIEW view{};
         const uint64_t start = threads_.count(static_cast<uint32_t>(h->p1))
                                    ? threads_[static_cast<uint32_t>(h->p1)] : 0;
@@ -238,21 +303,21 @@ int32_t FakeSectionWorker::Dispatch(KB_HEADER* h, unsigned char* data,
         break;
     }
 
-    case KbCmdSuspend:
-    case KbCmdResume: {
+    case KbDrvCmdSuspendThread:
+    case KbDrvCmdResumeThread: {
         std::lock_guard<std::mutex> lock(state_mutex_);
-        suspended_[static_cast<uint32_t>(h->p1)] = (h->cmd == KbCmdSuspend);
+        suspended_[static_cast<uint32_t>(h->p1)] = (h->cmd == KbDrvCmdSuspendThread);
         break;
     }
 
-    case KbCmdStop:
+    case KbDrvCmdStop:
         stats_.stops.fetch_add(1);
         break;
 
     /* Unrestricted commands: absolute VA, no pid. The fake kernel regions are
        separate from the process regions so the E2E case can prove a kernel VA
        is reachable without an Alloc in the process map. */
-    case KbCmdKernelRead: {
+    case KbDrvCmdKernelRead: {
         LocatedRegion loc;
         {
             std::lock_guard<std::mutex> lock(state_mutex_);
@@ -272,7 +337,7 @@ int32_t FakeSectionWorker::Dispatch(KB_HEADER* h, unsigned char* data,
         break;
     }
 
-    case KbCmdKernelWrite: {
+    case KbDrvCmdKernelWrite: {
         LocatedRegion loc;
         {
             std::lock_guard<std::mutex> lock(state_mutex_);
@@ -292,7 +357,7 @@ int32_t FakeSectionWorker::Dispatch(KB_HEADER* h, unsigned char* data,
         break;
     }
 
-    case KbCmdCall: {
+    case KbDrvCmdCallKernel: {
         KB_CALL_ARGS args{};
         std::memcpy(&args, data, sizeof(args));
         if (args.argc > KB_CALL_MAX_ARGS) return KB_STATUS_INVALID_PARAMETER;
@@ -438,7 +503,7 @@ void FakeSectionWorker::Run() {
         header->status = status;
         header->out_size = used;
 
-        const bool terminal = (header->cmd == KbCmdStop && status == KB_STATUS_SUCCESS);
+        const bool terminal = (header->cmd == KbDrvCmdStop && status == KB_STATUS_SUCCESS);
         SetEvent(response_);
         if (terminal) break;  // same as KbDispatchStop in channel.c
     }

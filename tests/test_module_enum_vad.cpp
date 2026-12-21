@@ -1,7 +1,7 @@
 /*
  * test_module_enum_vad -- contract for the only module-enumeration path.
  *
- * KbCmdModuleEnum (11) is implemented by a MEM_IMAGE VAD scan in the kernel.
+ * KbDrvCmdModuleEnum (11) is implemented by a MEM_IMAGE VAD scan in the kernel.
  * There is no V1/V2 pair and no PEB/LDR fallback. This test pins:
  *   1. command 11 stays fixed and command 17 keeps its KernelRead contract;
  *   2. KB_MODULE_ENTRY layout is unchanged;
@@ -36,7 +36,7 @@ public:
         reply->magic = KERNBRIDGE_PROTOCOL_MAGIC;
         reply->version = KERNBRIDGE_PROTOCOL_VERSION;
         reply->status = 0;
-        if (request.cmd != KbCmdModuleEnum) {
+        if (request.cmd != KbDrvCmdModuleEnum) {
             if (written) *written = 0;
             return true;
         }
@@ -80,9 +80,9 @@ KB_HEADER Make(uint32_t cmd, uint32_t out_capacity) {
 int main() {
     /* 1. Typed module enumeration keeps ID 11; ID 17 is the unrestricted
           KernelRead command and must be validated by its own size rules. */
-    KB_CHECK(KbCmdModuleEnum == 11);
-    KB_CHECK(KbCmdStop == 16);
-    KB_HEADER kernel_read = Make(KbCmdKernelRead, 1);
+    KB_CHECK(KbDrvCmdModuleEnum == 11);
+    KB_CHECK(KbDrvCmdStop == 16);
+    KB_HEADER kernel_read = Make(KbDrvCmdKernelRead, 1);
     kernel_read.p2 = 1;
     KB_CHECK_EQ(KbValidateRequest(&kernel_read, 0x1000), KB_STATUS_SUCCESS);
     kernel_read.p2 = 0;
@@ -91,11 +91,11 @@ int main() {
     static_assert(KERNBRIDGE_PROTOCOL_VERSION == 1, "protocol version drift");
 
     /* 2. Validator: module enum only has global out_capacity/in_size bounds. */
-    KB_CHECK_EQ(KbValidateRequest(&Make(KbCmdModuleEnum, 0), 0x1000), KB_STATUS_SUCCESS);
-    KB_CHECK_EQ(KbValidateRequest(&Make(KbCmdModuleEnum, 2 * sizeof(KB_MODULE_ENTRY)), 0x1000),
+    KB_CHECK_EQ(KbValidateRequest(&Make(KbDrvCmdModuleEnum, 0), 0x1000), KB_STATUS_SUCCESS);
+    KB_CHECK_EQ(KbValidateRequest(&Make(KbDrvCmdModuleEnum, 2 * sizeof(KB_MODULE_ENTRY)), 0x1000),
                 KB_STATUS_SUCCESS);
     {
-        KB_HEADER h = Make(KbCmdModuleEnum, 0x1000 + 1);
+        KB_HEADER h = Make(KbDrvCmdModuleEnum, 0x1000 + 1);
         KB_CHECK_EQ(KbValidateRequest(&h, 0x1000), KB_STATUS_BUFFER_TOO_SMALL);
     }
 
@@ -112,7 +112,7 @@ int main() {
     size_t count = 0;
     KB_CHECK(client.ModuleEnum(4242, modules, 4, &count, &error));
     KB_CHECK(rec->calls.size() == 1);
-    KB_CHECK(rec->calls[0].cmd == KbCmdModuleEnum);
+    KB_CHECK(rec->calls[0].cmd == KbDrvCmdModuleEnum);
     KB_CHECK(rec->calls[0].p0 == 4242);
     KB_CHECK(rec->calls[0].out_capacity == 4 * sizeof(KB_MODULE_ENTRY));
     KB_CHECK(rec->calls[0].status == 0x80000000u);  // pending sentinel

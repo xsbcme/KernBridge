@@ -4,7 +4,7 @@
  * KbCoreDispatch clears the reply area before running a command so a failed
  * command cannot leak bytes from the previous request. The data region is
  * shared between request payload and reply, so that clear must be skipped for
- * every input-bearing command: KbCmdWrite, KbCmdKernelWrite and KbCmdCall.
+ * every input-bearing command: KbDrvCmdWriteMemory, KbDrvCmdKernelWrite and KbDrvCmdCallKernel.
  * The previous revision cleared unconditionally: any client that
  * declared a reply capacity on a write had its payload zeroed in the kernel,
  * and the write silently succeeded with zeros.
@@ -24,7 +24,7 @@ namespace {
 int32_t Preamble(KB_HEADER* h, unsigned char* data, uint32_t capacity) {
     int32_t status = KbValidateRequest(h, capacity);
     if (status != KB_STATUS_SUCCESS) return status;
-    if (h->out_capacity != 0 && !KbCmdUsesDataRegionAsInput(h->cmd)) {
+    if (h->out_capacity != 0 && !KbDrvUsesDataRegionAsInput(h->cmd)) {
         std::memset(data, 0, h->out_capacity);
     }
     return KB_STATUS_SUCCESS;
@@ -53,7 +53,7 @@ int main() {
     {
         const unsigned char pattern[64] = {0xDE, 0xAD, 0xBE, 0xEF};
         std::memcpy(region.data(), pattern, sizeof(pattern));
-        KB_HEADER h = Make(KbCmdWrite, 64, 64, 64);
+        KB_HEADER h = Make(KbDrvCmdWriteMemory, 64, 64, 64);
         KB_CHECK_EQ(Preamble(&h, region.data(), kCap), KB_STATUS_SUCCESS);
         KB_CHECK(std::memcmp(region.data(), pattern, sizeof(pattern)) == 0);
         // The tail beyond the payload may be anything; only the payload counts.
@@ -62,7 +62,7 @@ int main() {
     // 2. Read reply area is cleared before the kernel fills it.
     {
         std::memset(region.data(), 0xAA, region.size());
-        KB_HEADER h = Make(KbCmdRead, 32, 0, 32);
+        KB_HEADER h = Make(KbDrvCmdReadMemory, 32, 0, 32);
         KB_CHECK_EQ(Preamble(&h, region.data(), kCap), KB_STATUS_SUCCESS);
         for (int i = 0; i < 32; ++i) KB_CHECK_EQ(region[i], 0u);
         // Beyond out_capacity the old bytes stay: the clear is bounded.
@@ -73,7 +73,7 @@ int main() {
     {
         const unsigned char pattern[64] = {0x11, 0x22, 0x33, 0x44};
         std::memcpy(region.data(), pattern, sizeof(pattern));
-        KB_HEADER h = Make(KbCmdKernelWrite, 64, 64, 64);
+        KB_HEADER h = Make(KbDrvCmdKernelWrite, 64, 64, 64);
         h.p0 = 0xFFFFF80000000000ull;
         KB_CHECK_EQ(Preamble(&h, region.data(), kCap), KB_STATUS_SUCCESS);
         KB_CHECK(std::memcmp(region.data(), pattern, sizeof(pattern)) == 0);
@@ -82,7 +82,7 @@ int main() {
         KB_CALL_ARGS args{};
         args.target = 0xFFFFF80000000000ull;
         std::memcpy(region.data(), &args, sizeof(args));
-        KB_HEADER h = Make(KbCmdCall, sizeof(KB_CALL_RESULT), sizeof(KB_CALL_ARGS), 0);
+        KB_HEADER h = Make(KbDrvCmdCallKernel, sizeof(KB_CALL_RESULT), sizeof(KB_CALL_ARGS), 0);
         KB_CHECK_EQ(Preamble(&h, region.data(), kCap), KB_STATUS_SUCCESS);
         KB_CALL_ARGS after{};
         std::memcpy(&after, region.data(), sizeof(after));
@@ -90,8 +90,8 @@ int main() {
     }
 
     // 4. Every other command is treated as reply-only.
-    for (uint32_t cmd = KbCmdPing; cmd <= KbCmdMax; ++cmd) {
-        if (KbCmdUsesDataRegionAsInput(cmd)) continue;
+    for (uint32_t cmd = KbDrvCmdPing; cmd <= KbDrvCmdMax; ++cmd) {
+        if (KbDrvUsesDataRegionAsInput(cmd)) continue;
         KB_HEADER h = Make(cmd, 16, 0, 0);
         if (KbValidateRequest(&h, kCap) != KB_STATUS_SUCCESS) continue;
         std::memset(region.data(), 0x5A, region.size());
@@ -103,7 +103,7 @@ int main() {
     // 5. A rejected request is never cleared and never dispatched.
     {
         std::memset(region.data(), 0x11, region.size());
-        KB_HEADER h = Make(KbCmdWrite, 0, 0, kCap + 1);
+        KB_HEADER h = Make(KbDrvCmdWriteMemory, 0, 0, kCap + 1);
         KB_CHECK_EQ(Preamble(&h, region.data(), kCap), KB_STATUS_BUFFER_TOO_SMALL);
         KB_CHECK_EQ(region[0], 0x11u);
     }

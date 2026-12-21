@@ -12,7 +12,7 @@
  *   2. load the driver (service or kdmapper facade)
  *   3. connect the transport (ioctl or section)
  *   4. run 18 cases through the client API, each with an independent oracle
- *   5. KbCmdStop, prove the core is dead, then unload
+ *   5. KbDrvCmdStop, prove the core is dead, then unload
  *
  * Exit codes: 0 = no FAIL, 1 = setup/bootstrap failure, 2 = at least one FAIL.
  */
@@ -944,7 +944,7 @@ int wmain(int argc, wchar_t** argv)
     if (bootstrapped) {
         /* In embedded mode there is no retained backend; construct the right
            one just for Unload. kdmapper's Unload is a no-op (the core was
-           already retired by KbCmdStop), service stops+deletes the service. */
+           already retired by KbDrvCmdStop), service stops+deletes the service. */
         std::unique_ptr<kernbridge::LoaderBackend> unload_backend = std::move(backend);
         if (opt.embedded) {
             unload_backend = (std::string(loader_name).find("service") != std::string::npos)

@@ -64,6 +64,9 @@ Builder Version(KernBridgeClient* c) {
     KB_E2E_CHECK(b, (info.capabilities & KB_CAP_PROCESS) != 0, "no process cap");
     KB_E2E_CHECK(b, (info.capabilities & KB_CAP_THREAD) != 0, "no thread cap");
     KB_E2E_CHECK(b, (info.capabilities & KB_CAP_SECTION) != 0, "no section cap");
+    KB_E2E_CHECK(b, (info.capabilities & KB_CAP_PROCESS_DETAIL) != 0, "no process detail cap");
+    KB_E2E_CHECK(b, (info.capabilities & KB_CAP_REGION_ENUM) != 0, "no region enum cap");
+    KB_E2E_CHECK(b, (info.capabilities & KB_CAP_THREAD_DETAIL) != 0, "no thread detail cap");
     b.Note("v" + std::to_string(info.version) + " caps=" + Hex(info.capabilities));
     return b;
 }
@@ -89,6 +92,19 @@ Builder ProcInfo(KernBridgeClient* c, const SuiteConfig& cfg) {
     KB_E2E_CHECK(b, info.peb != 0, "peb is zero");
     KB_E2E_CHECK(b, info.threads != 0, "thread count is zero");
     b.Note("image=" + Hex(info.image_base));
+    return b;
+}
+
+Builder ProcessIdentity(KernBridgeClient* c, const SuiteConfig& cfg) {
+    Builder b{"process_identity"};
+    if (cfg.pid == 0) { b.Skip("pid not provided"); return b; }
+    std::string error;
+    KB_PROCESS_IDENTITY identity{};
+    if (!c->ProcessIdentity(cfg.pid, &identity, &error)) { b.Fail(error); return b; }
+    KB_E2E_CHECK(b, identity.pid == cfg.pid, "pid mismatch");
+    KB_E2E_CHECK(b, identity.image_base != 0, "image_base is zero");
+    KB_E2E_CHECK(b, identity.peb != 0, "peb is zero");
+    KB_E2E_CHECK(b, identity.image_name[15] == '\0', "image name is not terminated");
     return b;
 }
 
@@ -128,6 +144,17 @@ Builder ThreadEnum(KernBridgeClient* c, const SuiteConfig& cfg, uint32_t* first_
     }
     if (count != 0) *first_tid = threads[0].tid;
     b.Note("count=" + std::to_string(count) + " first_tid=" + std::to_string(*first_tid));
+    return b;
+}
+
+Builder ThreadInfo(KernBridgeClient* c, const SuiteConfig& cfg, uint32_t tid) {
+    Builder b{"thread_info"};
+    if (tid == 0 || cfg.pid == 0) { b.Skip("no tid"); return b; }
+    std::string error;
+    KB_THREAD_INFO info{};
+    if (!c->ThreadInfo(cfg.pid, tid, &info, &error)) { b.Fail(error); return b; }
+    KB_E2E_CHECK(b, info.pid == cfg.pid, "pid mismatch");
+    KB_E2E_CHECK(b, info.tid == tid, "tid mismatch");
     return b;
 }
 
@@ -202,6 +229,25 @@ Builder Query(KernBridgeClient* c, const SuiteConfig& cfg) {
     KB_E2E_CHECK(b, info.protect == 0x04, "region not PAGE_READWRITE");
     KB_E2E_CHECK(b, info.type == 0x20000, "region type not MEM_PRIVATE");
     b.Note("size=" + Hex(info.region_size));
+    return b;
+}
+
+Builder RegionEnum(KernBridgeClient* c, const SuiteConfig& cfg) {
+    Builder b{"region_enum"};
+    if (cfg.pid == 0) { b.Skip("pid not provided"); return b; }
+    std::string error;
+    KB_REGION_INFO regions[64]{};
+    size_t count = 0;
+    uint64_t cursor = 0;
+    if (!c->RegionEnum(cfg.pid, cursor, regions, 64, &count, &cursor, &error)) {
+        b.Fail(error); return b;
+    }
+    KB_E2E_CHECK(b, count >= 1 && count <= 64, "region page is empty");
+    for (size_t i = 0; i < count; ++i) {
+        KB_E2E_CHECK(b, regions[i].base_address != 0, "region base is zero");
+        KB_E2E_CHECK(b, regions[i].region_size != 0, "region size is zero");
+    }
+    b.Note("count=" + std::to_string(count) + " next=" + Hex(cursor));
     return b;
 }
 
@@ -435,53 +481,56 @@ std::vector<CaseOutcome> RunSuite(KernBridgeClient* client, const SuiteConfig& c
     results.push_back(Ping(client).Done());
 
     /* Malformed-wire cases: same list in mock and live mode. */
-    results.push_back(WireReject(cfg.raw, "wire_bad_magic", KbCmdPing, 0xDEADBEEF, 1,
+    results.push_back(WireReject(cfg.raw, "wire_bad_magic", KbDrvCmdPing, 0xDEADBEEF, 1,
                                  0, 0, 0, 0,
                                  KB_STATUS_INVALID_DEVICE_REQUEST).Done());
-    results.push_back(WireReject(cfg.raw, "wire_bad_version", KbCmdPing,
+    results.push_back(WireReject(cfg.raw, "wire_bad_version", KbDrvCmdPing,
                                  KERNBRIDGE_PROTOCOL_MAGIC, KERNBRIDGE_PROTOCOL_VERSION + 1u,
                                  0, 0, 0, 0, KB_STATUS_REVISION_MISMATCH).Done());
     results.push_back(WireReject(cfg.raw, "wire_bad_cmd", 0xFFFFu,
                                  KERNBRIDGE_PROTOCOL_MAGIC, KERNBRIDGE_PROTOCOL_VERSION,
                                  0, 0, 0, 0, KB_STATUS_INVALID_DEVICE_REQUEST).Done());
-    results.push_back(WireReject(cfg.raw, "wire_write_oversize", KbCmdWrite,
+    results.push_back(WireReject(cfg.raw, "wire_write_oversize", KbDrvCmdWriteMemory,
                                  KERNBRIDGE_PROTOCOL_MAGIC, KERNBRIDGE_PROTOCOL_VERSION,
                                  4242, static_cast<uint64_t>(KB_MAX_DATA_SIZE) + 1u,
                                  KB_MAX_DATA_SIZE, 0,
                                  KB_STATUS_BUFFER_TOO_SMALL).Done());
-    results.push_back(WireReject(cfg.raw, "wire_write_short_in_size", KbCmdWrite,
+    results.push_back(WireReject(cfg.raw, "wire_write_short_in_size", KbDrvCmdWriteMemory,
                                  KERNBRIDGE_PROTOCOL_MAGIC, KERNBRIDGE_PROTOCOL_VERSION,
                                  4242, 64, 0, 0,
                                  KB_STATUS_BUFFER_TOO_SMALL).Done());
-    results.push_back(WireReject(cfg.raw, "wire_read_oversize", KbCmdRead,
+    results.push_back(WireReject(cfg.raw, "wire_read_oversize", KbDrvCmdReadMemory,
                                  KERNBRIDGE_PROTOCOL_MAGIC, KERNBRIDGE_PROTOCOL_VERSION,
                                  4242, 0x1000, 0,
                                  static_cast<uint32_t>(KB_MAX_DATA_SIZE) + 1u,
                                  KB_STATUS_BUFFER_TOO_SMALL).Done());
-    results.push_back(WireReject(cfg.raw, "wire_kernel_read_oversize", KbCmdKernelRead,
+    results.push_back(WireReject(cfg.raw, "wire_kernel_read_oversize", KbDrvCmdKernelRead,
                                  KERNBRIDGE_PROTOCOL_MAGIC, KERNBRIDGE_PROTOCOL_VERSION,
                                  0xFFFFF80000000000ull,
                                  static_cast<uint64_t>(KB_MAX_DATA_SIZE) + 1u, 0,
                                  static_cast<uint32_t>(KB_MAX_DATA_SIZE) + 1u,
                                  KB_STATUS_BUFFER_TOO_SMALL).Done());
-    results.push_back(WireReject(cfg.raw, "wire_kernel_write_short", KbCmdKernelWrite,
+    results.push_back(WireReject(cfg.raw, "wire_kernel_write_short", KbDrvCmdKernelWrite,
                                  KERNBRIDGE_PROTOCOL_MAGIC, KERNBRIDGE_PROTOCOL_VERSION,
                                  0xFFFFF80000000000ull, 64, 0, 0,
                                  KB_STATUS_BUFFER_TOO_SMALL).Done());
-    results.push_back(WireReject(cfg.raw, "wire_call_short_in", KbCmdCall,
+    results.push_back(WireReject(cfg.raw, "wire_call_short_in", KbDrvCmdCallKernel,
                                  KERNBRIDGE_PROTOCOL_MAGIC, KERNBRIDGE_PROTOCOL_VERSION,
                                  0, 0, 0, sizeof(KB_CALL_RESULT),
                                  KB_STATUS_BUFFER_TOO_SMALL).Done());
 
     results.push_back(ProcInfo(client, cfg).Done());
+    results.push_back(ProcessIdentity(client, cfg).Done());
     results.push_back(ModuleEnum(client, cfg).Done());
     results.push_back(ThreadEnum(client, cfg, &first_tid).Done());
     if (first_tid == 0) first_tid = cfg.tid;
+    results.push_back(ThreadInfo(client, cfg, first_tid).Done());
     results.push_back(GetContext(client, cfg, first_tid).Done());
     results.push_back(Alloc(client, &cfg).Done());
     results.push_back(Write(client, cfg).Done());
     results.push_back(Read(client, cfg).Done());
     results.push_back(Query(client, cfg).Done());
+    results.push_back(RegionEnum(client, cfg).Done());
     results.push_back(Protect(client, cfg).Done());
     results.push_back(Free(client, &cfg).Done());
     results.push_back(Thread(client, cfg).Done());

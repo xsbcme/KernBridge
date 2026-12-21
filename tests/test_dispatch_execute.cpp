@@ -30,6 +30,8 @@ struct Record {
 
 static Record read_rec, write_rec, query_rec, protect_rec, alloc_rec, free_rec;
 static Record procinfo_rec, module_rec, threadenum_rec, ctx_rec;
+static Record identity_rec, region_rec, threadinfo_rec;
+static Record setctx_rec, stashctx_rec;
 static Record suspend_rec, resume_rec, createthread_rec;
 static Record kernelread_rec, kernelwrite_rec, call_rec;
 
@@ -42,6 +44,8 @@ static void Reset() {
     read_rec = Record{}; write_rec = Record{}; query_rec = Record{};
     protect_rec = Record{}; alloc_rec = Record{}; free_rec = Record{};
     procinfo_rec = Record{}; module_rec = Record{}; threadenum_rec = Record{};
+    identity_rec = Record{}; region_rec = Record{}; threadinfo_rec = Record{};
+    setctx_rec = Record{}; stashctx_rec = Record{};
     ctx_rec = Record{}; suspend_rec = Record{}; resume_rec = Record{};
     createthread_rec = Record{};
     kernelread_rec = Record{}; kernelwrite_rec = Record{}; call_rec = Record{};
@@ -131,12 +135,32 @@ NTSTATUS KbProcInfo(HANDLE pid, KB_PROC_INFO* info) {
     return STATUS_SUCCESS;
 }
 
+NTSTATUS KbProcessIdentity(HANDLE pid, KB_PROCESS_IDENTITY* info) {
+    ++stub::identity_rec.calls;
+    stub::identity_rec.p0 = reinterpret_cast<uint64_t>(pid);
+    std::memset(info, 0, sizeof(*info));
+    info->pid = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(pid));
+    info->image_name[0] = 'x';
+    return STATUS_SUCCESS;
+}
+
 NTSTATUS KbModuleEnum(HANDLE pid, void* output, ULONG capacity, ULONG* used) {
     ++stub::module_rec.calls;
     stub::module_rec.p0 = reinterpret_cast<uint64_t>(pid);
     stub::module_rec.size = capacity;
     if (stub::forced != STATUS_SUCCESS) return stub::forced;
     *used = 0;  /* empty is a legal VAD result */
+    return STATUS_SUCCESS;
+}
+
+NTSTATUS KbRegionEnum(HANDLE pid, UINT64 start, void* output, ULONG capacity,
+                      ULONG* used, UINT64* next_address) {
+    ++stub::region_rec.calls;
+    stub::region_rec.p0 = reinterpret_cast<uint64_t>(pid);
+    stub::region_rec.p1 = start;
+    stub::region_rec.size = capacity;
+    if (used) *used = 0;
+    if (next_address) *next_address = 0;
     return STATUS_SUCCESS;
 }
 
@@ -149,6 +173,16 @@ NTSTATUS KbThreadEnum(HANDLE pid, void* output, ULONG capacity, ULONG* used) {
     return STATUS_SUCCESS;
 }
 
+NTSTATUS KbThreadInfo(HANDLE pid, HANDLE tid, KB_THREAD_INFO* info) {
+    ++stub::threadinfo_rec.calls;
+    stub::threadinfo_rec.p0 = reinterpret_cast<uint64_t>(pid);
+    stub::threadinfo_rec.p1 = reinterpret_cast<uint64_t>(tid);
+    std::memset(info, 0, sizeof(*info));
+    info->pid = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(pid));
+    info->tid = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(tid));
+    return STATUS_SUCCESS;
+}
+
 NTSTATUS KbGetContext(HANDLE pid, HANDLE tid, KB_CONTEXT_VIEW* view) {
     ++stub::ctx_rec.calls;
     stub::ctx_rec.p0 = reinterpret_cast<uint64_t>(pid);
@@ -157,6 +191,24 @@ NTSTATUS KbGetContext(HANDLE pid, HANDLE tid, KB_CONTEXT_VIEW* view) {
     std::memset(view, 0, sizeof(*view));
     view->rip = 0x1234;
     return STATUS_SUCCESS;
+}
+
+NTSTATUS KbSetContext(HANDLE pid, HANDLE tid, const KB_CONTEXT_VIEW* view) {
+    ++stub::setctx_rec.calls;
+    stub::setctx_rec.p0 = reinterpret_cast<uint64_t>(pid);
+    stub::setctx_rec.p1 = reinterpret_cast<uint64_t>(tid);
+    stub::setctx_rec.last_payload.assign(
+        reinterpret_cast<const unsigned char*>(view),
+        reinterpret_cast<const unsigned char*>(view) + sizeof(*view));
+    return stub::forced;
+}
+
+NTSTATUS KbStashContext(HANDLE pid, HANDLE tid, UINT64 user_va) {
+    ++stub::stashctx_rec.calls;
+    stub::stashctx_rec.p0 = reinterpret_cast<uint64_t>(pid);
+    stub::stashctx_rec.p1 = reinterpret_cast<uint64_t>(tid);
+    stub::stashctx_rec.p2 = user_va;
+    return stub::forced;
 }
 
 NTSTATUS KbSuspendThread(HANDLE pid, HANDLE tid) {
@@ -259,7 +311,7 @@ int main() {
     /* 0. Lifecycle guards: a dead or null core never reaches a primitive. */
     {
         stub::Reset();
-        KB_HEADER h = Make(KbCmdPing);
+        KB_HEADER h = Make(KbDrvCmdPing);
         KB_CHECK(KbCoreDispatch(nullptr, &h, data, kCap, nullptr) == STATUS_DEVICE_NOT_READY);
         g_core.ready = 0;
         KB_CHECK(Call(&h, data) == STATUS_DEVICE_NOT_READY);
@@ -272,13 +324,13 @@ int main() {
           kernel-mode write to address 0 if the guard is missing. */
     {
         stub::Reset();
-        KB_HEADER h = Make(KbCmdVersion);
+        KB_HEADER h = Make(KbDrvCmdVersion);
         h.out_capacity = sizeof(KERNBRIDGE_VERSION_INFO);
         KB_CHECK(KbCoreDispatch(&g_core, &h, nullptr, kCap, nullptr)
                  == STATUS_INVALID_PARAMETER);
         KB_CHECK_EQ(h.status, static_cast<int32_t>(STATUS_INVALID_PARAMETER));
 
-        KB_HEADER w = Make(KbCmdWrite);
+        KB_HEADER w = Make(KbDrvCmdWriteMemory);
         w.p0 = 1; w.p1 = 0x1000; w.p2 = 16; w.in_size = 16;
         KB_CHECK(KbCoreDispatch(&g_core, &w, nullptr, kCap, nullptr)
                  == STATUS_INVALID_PARAMETER);
@@ -286,7 +338,7 @@ int main() {
 
         /* A pure header-only command (Ping) needs no data region and must
            still succeed with a NULL buf. */
-        KB_HEADER p = Make(KbCmdPing);
+        KB_HEADER p = Make(KbDrvCmdPing);
         p.p0 = 7;
         KB_CHECK(KbCoreDispatch(&g_core, &p, nullptr, 0, nullptr) == STATUS_SUCCESS);
         KB_CHECK_EQ(p.p0, 7ull);
@@ -295,7 +347,7 @@ int main() {
     /* 1. Ping: p0 round-trips, no primitive runs. */
     {
         stub::Reset();
-        KB_HEADER h = Make(KbCmdPing);
+        KB_HEADER h = Make(KbDrvCmdPing);
         h.p0 = 0x1234ABCD;
         KB_CHECK(Call(&h, data) == STATUS_SUCCESS);
         KB_CHECK_EQ(h.p0, 0x1234ABCDull);
@@ -305,7 +357,7 @@ int main() {
     /* 2. Version: real KbCoreBuildVersion output, correct used size. */
     {
         stub::Reset();
-        KB_HEADER h = Make(KbCmdVersion);
+        KB_HEADER h = Make(KbDrvCmdVersion);
         h.out_capacity = sizeof(KERNBRIDGE_VERSION_INFO);
         KB_CHECK(Call(&h, data) == STATUS_SUCCESS);
         KERNBRIDGE_VERSION_INFO info{};
@@ -320,7 +372,7 @@ int main() {
     {
         stub::Reset();
         std::memset(stub::memory, 0x3C, sizeof(stub::memory));
-        KB_HEADER h = Make(KbCmdRead);
+        KB_HEADER h = Make(KbDrvCmdReadMemory);
         h.p0 = 4242; h.p1 = 0x1000; h.p2 = 64; h.out_capacity = 64;
         KB_CHECK(Call(&h, data) == STATUS_SUCCESS);
         KB_CHECK_EQ(stub::read_rec.calls, 1u);
@@ -337,7 +389,7 @@ int main() {
         unsigned char pattern[64];
         for (int i = 0; i < 64; ++i) pattern[i] = static_cast<unsigned char>(i + 1);
         std::memcpy(data, pattern, sizeof(pattern));
-        KB_HEADER h = Make(KbCmdWrite);
+        KB_HEADER h = Make(KbDrvCmdWriteMemory);
         h.p0 = 4242; h.p1 = 0x2000; h.p2 = 64; h.in_size = 64; h.out_capacity = 64;
         KB_CHECK(Call(&h, data) == STATUS_SUCCESS);
         KB_CHECK_EQ(stub::write_rec.calls, 1u);
@@ -351,7 +403,7 @@ int main() {
     /* 5. Query: struct reply, used size set. */
     {
         stub::Reset();
-        KB_HEADER h = Make(KbCmdQuery);
+        KB_HEADER h = Make(KbDrvCmdQueryRegion);
         h.p0 = 7; h.p1 = 0x3000; h.out_capacity = sizeof(KB_REGION_INFO);
         KB_CHECK(Call(&h, data) == STATUS_SUCCESS);
         KB_CHECK_EQ(stub::query_rec.calls, 1u);
@@ -364,7 +416,7 @@ int main() {
     /* 6. Protect: new protect in p2/p3-in, OLD protect written back to p3. */
     {
         stub::Reset();
-        KB_HEADER h = Make(KbCmdProtect);
+        KB_HEADER h = Make(KbDrvCmdProtectMemory);
         h.p0 = 9; h.p1 = 0x4000; h.p2 = 0x1000; h.p3 = 0x02;
         KB_CHECK(Call(&h, data) == STATUS_SUCCESS);
         KB_CHECK_EQ(stub::protect_rec.calls, 1u);
@@ -375,7 +427,7 @@ int main() {
     /* 7. Alloc: base written back to p1. */
     {
         stub::Reset();
-        KB_HEADER h = Make(KbCmdAlloc);
+        KB_HEADER h = Make(KbDrvCmdAllocMemory);
         h.p0 = 11; h.p1 = 0x1000; h.p2 = 0x04;
         KB_CHECK(Call(&h, data) == STATUS_SUCCESS);
         KB_CHECK_EQ(stub::alloc_rec.calls, 1u);
@@ -385,7 +437,7 @@ int main() {
     /* 8. Free: size 0 (MEM_RELEASE) still routes with address. */
     {
         stub::Reset();
-        KB_HEADER h = Make(KbCmdFree);
+        KB_HEADER h = Make(KbDrvCmdFreeMemory);
         h.p0 = 13; h.p1 = 0x5000; h.p2 = 0;
         KB_CHECK(Call(&h, data) == STATUS_SUCCESS);
         KB_CHECK_EQ(stub::free_rec.calls, 1u);
@@ -396,7 +448,7 @@ int main() {
     /* 9. Thread: tid written back to p3. */
     {
         stub::Reset();
-        KB_HEADER h = Make(KbCmdThread);
+        KB_HEADER h = Make(KbDrvCmdCreateThread);
         h.p0 = 15; h.p1 = 0x6000; h.p2 = 0; h.p3 = 0;
         KB_CHECK(Call(&h, data) == STATUS_SUCCESS);
         KB_CHECK_EQ(stub::createthread_rec.calls, 1u);
@@ -407,7 +459,7 @@ int main() {
     /* 10. ProcInfo / ModuleEnum / ThreadEnum / GetContext routing. */
     {
         stub::Reset();
-        KB_HEADER h = Make(KbCmdProcInfo);
+        KB_HEADER h = Make(KbDrvCmdProcInfo);
         h.p0 = 17; h.out_capacity = sizeof(KB_PROC_INFO);
         KB_CHECK(Call(&h, data) == STATUS_SUCCESS);
         KB_CHECK_EQ(stub::procinfo_rec.calls, 1u);
@@ -415,7 +467,7 @@ int main() {
     }
     {
         stub::Reset();
-        KB_HEADER h = Make(KbCmdModuleEnum);
+        KB_HEADER h = Make(KbDrvCmdModuleEnum);
         h.p0 = 19; h.out_capacity = 512;
         KB_CHECK(Call(&h, data) == STATUS_SUCCESS);
         KB_CHECK_EQ(stub::module_rec.calls, 1u);
@@ -423,7 +475,7 @@ int main() {
     }
     {
         stub::Reset();
-        KB_HEADER h = Make(KbCmdThreadEnum);
+        KB_HEADER h = Make(KbDrvCmdThreadEnum);
         h.p0 = 21; h.out_capacity = 512;
         KB_CHECK(Call(&h, data) == STATUS_SUCCESS);
         KB_CHECK_EQ(stub::threadenum_rec.calls, 1u);
@@ -431,7 +483,7 @@ int main() {
     }
     {
         stub::Reset();
-        KB_HEADER h = Make(KbCmdGetContext);
+        KB_HEADER h = Make(KbDrvCmdGetContext);
         h.p0 = 23; h.p1 = 1000; h.out_capacity = sizeof(KB_CONTEXT_VIEW);
         KB_CHECK(Call(&h, data) == STATUS_SUCCESS);
         KB_CHECK_EQ(stub::ctx_rec.calls, 1u);
@@ -442,7 +494,7 @@ int main() {
     /* 11. Suspend / Resume: correct tid, no reply payload. */
     {
         stub::Reset();
-        KB_HEADER h = Make(KbCmdSuspend);
+        KB_HEADER h = Make(KbDrvCmdSuspendThread);
         h.p0 = 25; h.p1 = 2000;
         KB_CHECK(Call(&h, data) == STATUS_SUCCESS);
         KB_CHECK_EQ(stub::suspend_rec.calls, 1u);
@@ -450,7 +502,7 @@ int main() {
     }
     {
         stub::Reset();
-        KB_HEADER h = Make(KbCmdResume);
+        KB_HEADER h = Make(KbDrvCmdResumeThread);
         h.p0 = 25; h.p1 = 2000;
         KB_CHECK(Call(&h, data) == STATUS_SUCCESS);
         KB_CHECK_EQ(stub::resume_rec.calls, 1u);
@@ -460,7 +512,7 @@ int main() {
        worker does it after the reply). No primitive runs. */
     {
         stub::Reset();
-        KB_HEADER h = Make(KbCmdStop);
+        KB_HEADER h = Make(KbDrvCmdStop);
         KB_CHECK(Call(&h, data) == STATUS_SUCCESS);
         KB_CHECK_EQ(h.out_size, 0u);
         KB_CHECK_EQ(stub::read_rec.calls + stub::write_rec.calls +
@@ -472,7 +524,7 @@ int main() {
     {
         stub::Reset();
         stub::forced = STATUS_INVALID_PARAMETER;
-        KB_HEADER h = Make(KbCmdRead);
+        KB_HEADER h = Make(KbDrvCmdReadMemory);
         h.p0 = 1; h.p1 = 0x1000; h.p2 = 16; h.out_capacity = 16;
         KB_CHECK(Call(&h, data) == STATUS_INVALID_PARAMETER);
         KB_CHECK_EQ(h.status, static_cast<int32_t>(STATUS_INVALID_PARAMETER));
@@ -482,7 +534,7 @@ int main() {
     {
         stub::Reset();
         std::memset(data, 0xA5, kCap);
-        KB_HEADER h = Make(KbCmdWrite);
+        KB_HEADER h = Make(KbDrvCmdWriteMemory);
         h.p2 = kCap + 1; h.in_size = kCap + 1;
         KB_CHECK(Call(&h, data) == STATUS_BUFFER_TOO_SMALL);
         KB_CHECK_EQ(stub::write_rec.calls, 0u);
@@ -492,7 +544,7 @@ int main() {
     /* 15. KernelRead: absolute VA out of p0, no pid, data region filled. */
     {
         stub::Reset();
-        KB_HEADER h = Make(KbCmdKernelRead);
+        KB_HEADER h = Make(KbDrvCmdKernelRead);
         h.p0 = 0xFFFFF80001234567ull; h.p2 = 32; h.out_capacity = 32;
         KB_CHECK(Call(&h, data) == STATUS_SUCCESS);
         KB_CHECK_EQ(stub::kernelread_rec.calls, 1u);
@@ -508,7 +560,7 @@ int main() {
         unsigned char pattern[32];
         for (int i = 0; i < 32; ++i) pattern[i] = static_cast<unsigned char>(0xF0u + i);
         std::memcpy(data, pattern, sizeof(pattern));
-        KB_HEADER h = Make(KbCmdKernelWrite);
+        KB_HEADER h = Make(KbDrvCmdKernelWrite);
         h.p0 = 0xFFFFF80001234567ull; h.p2 = 32; h.in_size = 32; h.out_capacity = 32;
         KB_CHECK(Call(&h, data) == STATUS_SUCCESS);
         KB_CHECK_EQ(stub::kernelwrite_rec.calls, 1u);
@@ -527,7 +579,7 @@ int main() {
         args.argc = 3;
         args.arg[0] = 11; args.arg[1] = 22; args.arg[2] = 33;
         std::memcpy(data, &args, sizeof(args));
-        KB_HEADER h = Make(KbCmdCall);
+        KB_HEADER h = Make(KbDrvCmdCallKernel);
         h.in_size = sizeof(args); h.out_capacity = sizeof(KB_CALL_RESULT);
         KB_CHECK(Call(&h, data) == STATUS_SUCCESS);
         KB_CHECK_EQ(stub::call_rec.calls, 1u);
@@ -547,13 +599,65 @@ int main() {
     {
         stub::Reset();
         std::memset(data, 0xA5, kCap);
-        KB_HEADER h = Make(KbCmdKernelWrite);
+        KB_HEADER h = Make(KbDrvCmdKernelWrite);
         h.p0 = 0x1000; h.p2 = kCap + 1; h.in_size = kCap + 1;
         KB_CHECK(Call(&h, data) == STATUS_BUFFER_TOO_SMALL);
         KB_CHECK_EQ(stub::kernelwrite_rec.calls, 0u);
         KB_CHECK_EQ(data[0], 0xA5u);
     }
 
-    std::puts("test_dispatch_execute: PASS (real dispatch.c, 19 commands routed)");
+    /* 19. New typed queries route through the production switch. */
+    {
+        stub::Reset();
+        KB_HEADER h = Make(KbDrvCmdProcessIdentity);
+        h.p0 = 1234;
+        h.out_capacity = sizeof(KB_PROCESS_IDENTITY);
+        KB_CHECK(Call(&h, data) == STATUS_SUCCESS);
+        KB_CHECK_EQ(stub::identity_rec.calls, 1u);
+        KB_CHECK_EQ(h.out_size, static_cast<uint32_t>(sizeof(KB_PROCESS_IDENTITY)));
+
+        h = Make(KbDrvCmdRegionEnum);
+        h.p0 = 1234;
+        h.out_capacity = sizeof(KB_REGION_INFO);
+        KB_CHECK(Call(&h, data) == STATUS_SUCCESS);
+        KB_CHECK_EQ(stub::region_rec.calls, 1u);
+
+        h = Make(KbDrvCmdThreadInfo);
+        h.p0 = 1234;
+        h.p1 = 5678;
+        h.out_capacity = sizeof(KB_THREAD_INFO);
+        KB_CHECK(Call(&h, data) == STATUS_SUCCESS);
+        KB_CHECK_EQ(stub::threadinfo_rec.calls, 1u);
+    }
+
+    /* 20. Context-control commands route through the production switch with
+          their payload intact and the user VA forwarded verbatim. */
+    {
+        stub::Reset();
+        KB_CONTEXT_VIEW view{};
+        view.rip = 0x140001000ull;
+        view.rsp = 0x9000ull;
+        std::memcpy(data, &view, sizeof(view));
+        KB_HEADER h = Make(KbDrvCmdSetContext);
+        h.p0 = 1234; h.p1 = 5678;
+        h.in_size = sizeof(view);
+        KB_CHECK(Call(&h, data) == STATUS_SUCCESS);
+        KB_CHECK_EQ(stub::setctx_rec.calls, 1u);
+        KB_CHECK_EQ(stub::setctx_rec.p0, 1234u);
+        KB_CHECK_EQ(stub::setctx_rec.p1, 5678u);
+        KB_CHECK_EQ(stub::setctx_rec.last_payload.size(), sizeof(KB_CONTEXT_VIEW));
+        KB_CONTEXT_VIEW forwarded{};
+        std::memcpy(&forwarded, stub::setctx_rec.last_payload.data(), sizeof(forwarded));
+        KB_CHECK_EQ(forwarded.rip, 0x140001000ull);
+        KB_CHECK_EQ(forwarded.rsp, 0x9000ull);
+
+        h = Make(KbDrvCmdStashContext);
+        h.p0 = 1234; h.p1 = 5678; h.p2 = 0x20000000ull;
+        KB_CHECK(Call(&h, data) == STATUS_SUCCESS);
+        KB_CHECK_EQ(stub::stashctx_rec.calls, 1u);
+        KB_CHECK_EQ(stub::stashctx_rec.p2, 0x20000000ull);
+    }
+
+    std::puts("test_dispatch_execute: PASS (real dispatch.c, extended commands routed)");
     return 0;
 }

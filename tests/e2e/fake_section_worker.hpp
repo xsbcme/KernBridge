@@ -61,7 +61,7 @@ public:
     bool ThreadStart(uint32_t tid, uint64_t* start) const;
 
     /* Kernel-space oracles for the unrestricted commands: register a block of
-       fake kernel VA and inspect calls made through KbCmdCall. */
+       fake kernel VA and inspect calls made through KbDrvCmdCallKernel. */
     bool AddKernelRegion(uint64_t base, const unsigned char* bytes, size_t size);
     uint32_t KernelCallCount() const;
     bool LastKernelCallTarget(uint64_t* target) const;

@@ -31,6 +31,12 @@ NTSTATUS ZwProtectVirtualMemory(
 /* EPROCESS -> PEB. Undocumented but stable since Win7 x64. */
 PVOID PsGetProcessPeb(PEPROCESS Process);
 
+/* Identity queries: verified in the WDK 26100 ntoskrnl import library. */
+HANDLE PsGetProcessInheritedFromUniqueProcessId(PEPROCESS Process);
+ULONG PsGetProcessSessionId(PEPROCESS Process);
+PUCHAR PsGetProcessImageFileName(PEPROCESS Process);
+PVOID PsGetProcessSectionBaseAddress(PEPROCESS Process);
+
 /* Access masks used by ObOpenObjectByPointer. wdm.h defines only a subset of
    the user-mode process/thread access constants, so define the missing ones. */
 #define KB_PROCESS_QUERY_INFORMATION  (0x0400)

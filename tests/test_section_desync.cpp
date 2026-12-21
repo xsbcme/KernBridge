@@ -52,7 +52,7 @@ KB_HEADER PingRequest(uint32_t nonce) {
     std::memset(&h, 0, sizeof(h));
     h.magic = KERNBRIDGE_PROTOCOL_MAGIC;
     h.version = KERNBRIDGE_PROTOCOL_VERSION;
-    h.cmd = KbCmdPing;
+    h.cmd = KbDrvCmdPing;
     h.status = KB_STATUS_PENDING;
     h.p0 = nonce;
     return h;

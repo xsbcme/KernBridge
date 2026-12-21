@@ -307,7 +307,7 @@ static void KbWorkerRoutine(PVOID context)
         }
 
         /* Stop is special: reply first, then tear down and never come back. */
-        if (header->cmd == KbCmdStop) {
+        if (header->cmd == KbDrvCmdStop) {
             KeSetEvent((PKEVENT)core->response_event, IO_NO_INCREMENT, FALSE);
             /* Self-teardown frees the events, so the exit signal must come
                after it, and the last thing this thread ever does is set an
@@ -343,7 +343,7 @@ void KbCoreStop(KB_CORE* core, int call_from_worker)
     }
 
     /* Exactly one caller releases the resources. A concurrent DriverUnload
-       and a KbCmdStop self-teardown would otherwise double-free the events. */
+       and a KbDrvCmdStop self-teardown would otherwise double-free the events. */
     prior = InterlockedExchange(&core->stop_claimed, 1);
     if (prior != 0) return;
 

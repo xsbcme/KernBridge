@@ -59,6 +59,26 @@ static UINT64 KbReadPte(UINT64 physical, UINT64 index)
     return copied == sizeof(value) ? value : 0;
 }
 
+/* Effective x64 permissions are cumulative down the walk: a write requires RW
+   at every level, and NX at any level denies execution. Checking only the
+   leaf lets a read-only parent with a permissive child pass, after which a
+   raw write or indirect call can bugcheck instead of returning a status. */
+static BOOLEAN KbEntryAllows(UINT64 entry, BOOLEAN need_write, BOOLEAN need_exec)
+{
+    if (!(entry & KB_PTE_PRESENT)) return FALSE;
+    if (need_write && !(entry & KB_PTE_WRITABLE)) return FALSE;
+    if (need_exec && (entry & KB_PTE_NOEXECUTE)) return FALSE;
+    return TRUE;
+}
+
+/* The page walk indexes only low address bits; without this check a
+   non-canonical VA can alias a present canonical mapping and pass. */
+static BOOLEAN KbIsCanonicalVa(UINT64 va, BOOLEAN la57)
+{
+    if (la57) return (va >> 57) == 0 || (va >> 57) == 0x7Full;
+    return (va >> 47) == 0 || (va >> 47) == 0x1FFFFull;
+}
+
 /* Return TRUE only when [va, va+size) is fully mapped and, if requested,
    writable and executable. Handles 4 KB / 2 MB / 1 GB pages and 4/5-level
    paging. */
@@ -68,47 +88,44 @@ static BOOLEAN KbValidateVa(UINT64 va, ULONG size,
     UINT64 cr3;
     UINT64 last;
     UINT64 page;
+    BOOLEAN la57;
 
     if (va == 0 || size == 0) return FALSE;
     last = va + (UINT64)size - 1;
     if (last < va) return FALSE;  /* address wrap */
+    la57 = (__readcr4() & KB_CR4_LA57) != 0;
+    if (!KbIsCanonicalVa(va, la57) || !KbIsCanonicalVa(last, la57)) return FALSE;
 
     cr3 = __readcr3();
 
     for (page = va & ~KB_PAGE_MASK; page <= last; page += PAGE_SIZE) {
         UINT64 pml4e, pdpte, pde, pte;
 
-        if (__readcr4() & KB_CR4_LA57) {
+        if (la57) {
             UINT64 pml5e = KbReadPte(cr3, (page >> 48) & 0x1FFull);
-            if (!(pml5e & KB_PTE_PRESENT)) return FALSE;
+            if (!KbEntryAllows(pml5e, need_write, need_exec)) return FALSE;
             pml4e = KbReadPte(pml5e, (page >> 39) & 0x1FFull);
         } else {
             pml4e = KbReadPte(cr3, (page >> 39) & 0x1FFull);
         }
-        if (!(pml4e & KB_PTE_PRESENT)) return FALSE;
+        if (!KbEntryAllows(pml4e, need_write, need_exec)) return FALSE;
 
         pdpte = KbReadPte(pml4e, (page >> 30) & 0x1FFull);
-        if (!(pdpte & KB_PTE_PRESENT)) return FALSE;
+        if (!KbEntryAllows(pdpte, need_write, need_exec)) return FALSE;
 
         if (pdpte & KB_PTE_LARGE_PAGE) {  /* 1 GB page */
-            if (need_write && !(pdpte & KB_PTE_WRITABLE)) return FALSE;
-            if (need_exec && (pdpte & KB_PTE_NOEXECUTE)) return FALSE;
             continue;
         }
 
         pde = KbReadPte(pdpte, (page >> 21) & 0x1FFull);
-        if (!(pde & KB_PTE_PRESENT)) return FALSE;
+        if (!KbEntryAllows(pde, need_write, need_exec)) return FALSE;
 
         if (pde & KB_PTE_LARGE_PAGE) {  /* 2 MB page */
-            if (need_write && !(pde & KB_PTE_WRITABLE)) return FALSE;
-            if (need_exec && (pde & KB_PTE_NOEXECUTE)) return FALSE;
             continue;
         }
 
         pte = KbReadPte(pde, (page >> 12) & 0x1FFull);
-        if (!(pte & KB_PTE_PRESENT)) return FALSE;
-        if (need_write && !(pte & KB_PTE_WRITABLE)) return FALSE;
-        if (need_exec && (pte & KB_PTE_NOEXECUTE)) return FALSE;
+        if (!KbEntryAllows(pte, need_write, need_exec)) return FALSE;
     }
     return TRUE;
 }

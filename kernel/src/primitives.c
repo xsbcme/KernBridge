@@ -12,6 +12,10 @@
 /* Forward declaration from wdm helpers, defined in this file. */
 static NTSTATUS KbResolveProcess(HANDLE pid, PEPROCESS* process);
 
+/* Defined in unrestricted.c. Reads the active kernel address space after its
+   page-table precheck; used here for the kernel half of a typed read. */
+NTSTATUS KbKernelRead(UINT64 address, void* output, ULONG size, ULONG* bytes_done);
+
 /* ------------------------------------------------------------------ */
 /* Process lookup. PsLookupProcessByProcessId takes the PID as HANDLE.   */
 /* ------------------------------------------------------------------ */
@@ -22,8 +26,11 @@ static NTSTATUS KbResolveProcess(HANDLE pid, PEPROCESS* process)
 }
 
 /* ------------------------------------------------------------------ */
-/* Read / Write -- MmCopyVirtualMemory handles page faults and probes.   */
-/* Direct MmCopyMemory would require a valid user VA we must not assume. */
+/* Read -- any readable VA of any live process.
+   User half: MmCopyVirtualMemory copies straight from the referenced EPROCESS,
+   so there is no handle, PROCESS_VM_READ or protection-level filter in the
+   path. Kernel half: KbKernelRead validates the mapping and uses MmCopyMemory.
+   The two halves meet only through the non-canonical hole, which is rejected. */
 /* ------------------------------------------------------------------ */
 NTSTATUS KbReadMemory(HANDLE pid, UINT64 address, void* output,
                       ULONG size, ULONG* bytes_done)
@@ -33,9 +40,18 @@ NTSTATUS KbReadMemory(HANDLE pid, UINT64 address, void* output,
     NTSTATUS status;
 
     if (output == NULL || size == 0) return STATUS_INVALID_PARAMETER;
-    /* Reject addresses that cannot be a user-mode VA on x64. One shared
-       predicate so the typed commands can never drift from KbCreateThread. */
-    if (!KbIsUserVa(address)) return STATUS_ACCESS_VIOLATION;
+    if (KbIsKernelVa(address)) {
+        /* Whole range must stay in the kernel half; this also catches wrap. */
+        if ((UINT64)size - 1 > ~address) return STATUS_ACCESS_VIOLATION;
+        status = KbResolveProcess(pid, &process);
+        if (!NT_SUCCESS(status)) return status;
+        ObDereferenceObject(process);
+        return KbKernelRead(address, output, size, bytes_done);
+    }
+    /* Reject zero, the non-canonical hole, and ranges that leave user space. */
+    if (!KbIsUserVa(address) || (UINT64)size > KB_USER_VA_LIMIT - address) {
+        return STATUS_ACCESS_VIOLATION;
+    }
 
     status = KbResolveProcess(pid, &process);
     if (!NT_SUCCESS(status)) return status;
@@ -52,6 +68,9 @@ NTSTATUS KbReadMemory(HANDLE pid, UINT64 address, void* output,
     return status;
 }
 
+/* Write -- MmCopyVirtualMemory handles page faults and probes.            */
+/* Direct MmCopyMemory would require a valid user VA we must not assume.   */
+/* ------------------------------------------------------------------ */
 NTSTATUS KbWriteMemory(HANDLE pid, UINT64 address, const void* input,
                        ULONG size, ULONG* bytes_done)
 {

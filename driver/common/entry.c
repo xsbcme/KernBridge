@@ -43,7 +43,7 @@ VOID KbDriverUnloadCommon(PDRIVER_OBJECT driver_object)
 {
     UNREFERENCED_PARAMETER(driver_object);
     /* External unload: wait for the worker to exit, then free objects.
-       Safe even if KbCmdStop already tore the core down (teardown is claimed
+       Safe even if KbDrvCmdStop already tore the core down (teardown is claimed
        once, see KbCoreStop). */
     KbCoreStop(&g_kb_core, 0);
     if (driver_object != NULL) KbFacadeUnload(driver_object);

@@ -19,7 +19,7 @@ int main() {
     KB_HEADER request{};
     request.magic = KERNBRIDGE_PROTOCOL_MAGIC;
     request.version = KERNBRIDGE_PROTOCOL_VERSION;
-    request.cmd = KbCmdWrite;
+    request.cmd = KbDrvCmdWriteMemory;
     request.p0 = 4242;          // pid
     request.p1 = 0x140001000;   // address
     request.p2 = 16;            // size
@@ -32,7 +32,7 @@ int main() {
 
     /* Driver-side view sees the same fields. */
     KB_CHECK(header->magic == KERNBRIDGE_PROTOCOL_MAGIC);
-    KB_CHECK(header->cmd == KbCmdWrite);
+    KB_CHECK(header->cmd == KbDrvCmdWriteMemory);
     KB_CHECK(header->p0 == 4242);
     KB_CHECK(header->p1 == 0x140001000ull);
     KB_CHECK(header->p2 == 16);

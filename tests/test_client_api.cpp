@@ -32,7 +32,7 @@ public:
         reply->p2 = request.p2;
         reply->p3 = request.p3;
         switch (request.cmd) {
-        case KbCmdVersion:
+        case KbDrvCmdVersion:
             reply->out_size = sizeof(KERNBRIDGE_VERSION_INFO);
             if (capacity >= sizeof(KERNBRIDGE_VERSION_INFO)) {
                 KERNBRIDGE_VERSION_INFO info{};
@@ -43,20 +43,20 @@ public:
                 std::memcpy(data, &info, sizeof(info));
             }
             break;
-        case KbCmdRead:
+        case KbDrvCmdReadMemory:
             reply->out_size = static_cast<uint32_t>(request.p2);
             if (data && capacity >= request.p2) std::memset(data, 0xAB, static_cast<size_t>(request.p2));
             break;
-        case KbCmdProcInfo:
+        case KbDrvCmdProcInfo:
             reply->out_size = sizeof(KB_PROC_INFO);
             break;
-        case KbCmdModuleEnum:
+        case KbDrvCmdModuleEnum:
             reply->out_size = 2 * sizeof(KB_MODULE_ENTRY);
             break;
-        case KbCmdThreadEnum:
+        case KbDrvCmdThreadEnum:
             reply->out_size = 3 * sizeof(KB_THREAD_ENTRY);
             break;
-        case KbCmdCall: {
+        case KbDrvCmdCallKernel: {
             reply->out_size = sizeof(KB_CALL_RESULT);
             KB_CALL_ARGS sent{};
             if (capacity >= sizeof(sent)) std::memcpy(&sent, data, sizeof(sent));
@@ -89,7 +89,7 @@ int main() {
 
     KERNBRIDGE_VERSION_INFO version{};
     KB_CHECK(client.GetVersion(&version, &error));
-    KB_CHECK(rec->last.cmd == KbCmdVersion);
+    KB_CHECK(rec->last.cmd == KbDrvCmdVersion);
     KB_CHECK(rec->last.magic == KERNBRIDGE_PROTOCOL_MAGIC);
     KB_CHECK(rec->last.status == 0x80000000u);
     KB_CHECK(version.version == KERNBRIDGE_PROTOCOL_VERSION);
@@ -97,13 +97,13 @@ int main() {
 
     KERNBRIDGE_PING ping{};
     KB_CHECK(client.Ping(0x1234, &ping, &error));
-    KB_CHECK(rec->last.cmd == KbCmdPing);
+    KB_CHECK(rec->last.cmd == KbDrvCmdPing);
     KB_CHECK(rec->last.p0 == 0x1234);
     KB_CHECK(ping.nonce == 0x1234);
 
     unsigned char buffer[16] = {};
     KB_CHECK(client.ReadMemory(100, 0x140001000ull, buffer, sizeof(buffer), &error));
-    KB_CHECK(rec->last.cmd == KbCmdRead);
+    KB_CHECK(rec->last.cmd == KbDrvCmdReadMemory);
     KB_CHECK(rec->last.p0 == 100);
     KB_CHECK(rec->last.p1 == 0x140001000ull);
     KB_CHECK(rec->last.p2 == 16);
@@ -113,57 +113,77 @@ int main() {
 
     const unsigned char payload[4] = {1, 2, 3, 4};
     KB_CHECK(client.WriteMemory(100, 0x2000, payload, sizeof(payload), &error));
-    KB_CHECK(rec->last.cmd == KbCmdWrite);
+    KB_CHECK(rec->last.cmd == KbDrvCmdWriteMemory);
     KB_CHECK(rec->last.in_size == 4);
     KB_CHECK(rec->last_data.size() == 4 && rec->last_data[0] == 1);
 
     KB_PROC_INFO info{};
     KB_CHECK(client.ProcInfo(100, &info, &error));
-    KB_CHECK(rec->last.cmd == KbCmdProcInfo);
+    KB_CHECK(rec->last.cmd == KbDrvCmdProcInfo);
     KB_CHECK(rec->last.out_capacity == sizeof(KB_PROC_INFO));
 
     KB_MODULE_ENTRY modules[4]{};
     size_t count = 0;
     KB_CHECK(client.ModuleEnum(100, modules, 4, &count, &error));
-    KB_CHECK(rec->last.cmd == KbCmdModuleEnum);
+    KB_CHECK(rec->last.cmd == KbDrvCmdModuleEnum);
     KB_CHECK(count == 2);
 
     KB_THREAD_ENTRY threads[4]{};
     KB_CHECK(client.ThreadEnum(100, threads, 4, &count, &error));
-    KB_CHECK(rec->last.cmd == KbCmdThreadEnum);
+    KB_CHECK(rec->last.cmd == KbDrvCmdThreadEnum);
     KB_CHECK(count == 3);
 
     uint32_t old_protect = 0;
     KB_CHECK(client.ProtectMemory(100, 0x3000, 0x1000, 0x40, &old_protect, &error));
-    KB_CHECK(rec->last.cmd == KbCmdProtect);
+    KB_CHECK(rec->last.cmd == KbDrvCmdProtectMemory);
     KB_CHECK(rec->last.p3 == 0x40);
 
     uint64_t base = 0;
     KB_CHECK(client.AllocMemory(100, 0x1000, 0x40, &base, &error));
-    KB_CHECK(rec->last.cmd == KbCmdAlloc);
+    KB_CHECK(rec->last.cmd == KbDrvCmdAllocMemory);
     KB_CHECK(base == rec->last.p1);
 
     KB_CHECK(client.FreeMemory(100, 0x3000, 0x1000, &error));
-    KB_CHECK(rec->last.cmd == KbCmdFree);
+    KB_CHECK(rec->last.cmd == KbDrvCmdFreeMemory);
 
     KB_CHECK(client.SuspendThread(100, 55, &error));
-    KB_CHECK(rec->last.cmd == KbCmdSuspend && rec->last.p1 == 55);
+    KB_CHECK(rec->last.cmd == KbDrvCmdSuspendThread && rec->last.p1 == 55);
     KB_CHECK(client.ResumeThread(100, 55, &error));
-    KB_CHECK(rec->last.cmd == KbCmdResume && rec->last.p1 == 55);
+    KB_CHECK(rec->last.cmd == KbDrvCmdResumeThread && rec->last.p1 == 55);
+
+    /* Context control: SetContext sends a full view in the data region;
+       StashContext passes the destination VA in p2 with no payload. */
+    KB_CONTEXT_VIEW view{};
+    view.rip = 0x140001000ull;
+    view.rsp = 0x1000ull;
+    view.rax = 0x2Aull;
+    KB_CHECK(client.SetContext(100, 55, &view, &error));
+    KB_CHECK(rec->last.cmd == KbDrvCmdSetContext);
+    KB_CHECK(rec->last.p0 == 100 && rec->last.p1 == 55);
+    KB_CHECK(rec->last.in_size == sizeof(KB_CONTEXT_VIEW));
+    KB_CHECK(rec->last_data.size() == sizeof(KB_CONTEXT_VIEW));
+    {
+        KB_CONTEXT_VIEW sent{};
+        std::memcpy(&sent, rec->last_data.data(), sizeof(sent));
+        KB_CHECK(sent.rip == view.rip && sent.rsp == view.rsp && sent.rax == view.rax);
+    }
+    KB_CHECK(client.StashContext(100, 55, 0x20000000ull, &error));
+    KB_CHECK(rec->last.cmd == KbDrvCmdStashContext);
+    KB_CHECK(rec->last.p2 == 0x20000000ull && rec->last.in_size == 0);
 
     uint32_t tid = 0;
     KB_CHECK(client.CreateThread(100, 0x4000, 0x123, 0, &tid, &error));
-    KB_CHECK(rec->last.cmd == KbCmdThread);
+    KB_CHECK(rec->last.cmd == KbDrvCmdCreateThread);
 
     /* Unrestricted kernel access: address in p0, no pid in p0. */
     KB_CHECK(client.KernelRead(0xFFFFF80001234567ull, buffer, sizeof(buffer), &error));
-    KB_CHECK(rec->last.cmd == KbCmdKernelRead);
+    KB_CHECK(rec->last.cmd == KbDrvCmdKernelRead);
     KB_CHECK(rec->last.p0 == 0xFFFFF80001234567ull);
     KB_CHECK(rec->last.p2 == sizeof(buffer));
     KB_CHECK(rec->last.out_capacity == sizeof(buffer));
 
     KB_CHECK(client.KernelWrite(0xFFFFF80001234567ull, payload, sizeof(payload), &error));
-    KB_CHECK(rec->last.cmd == KbCmdKernelWrite);
+    KB_CHECK(rec->last.cmd == KbDrvCmdKernelWrite);
     KB_CHECK(rec->last.p0 == 0xFFFFF80001234567ull);
     KB_CHECK(rec->last.in_size == sizeof(payload));
 
@@ -171,7 +191,7 @@ int main() {
     int32_t exception = -1;
     const uint64_t args[2] = {20, 22};
     KB_CHECK(client.CallKernel(0xFFFFF80001234000ull, args, 2, &ret, &exception, &error));
-    KB_CHECK(rec->last.cmd == KbCmdCall);
+    KB_CHECK(rec->last.cmd == KbDrvCmdCallKernel);
     KB_CHECK(ret == 42);
     KB_CHECK(exception == 0);
     KB_CHECK(rec->last.in_size == sizeof(KB_CALL_ARGS));
@@ -192,7 +212,7 @@ int main() {
     KB_CHECK(!client.KernelWrite(0x1000, nullptr, 8, &error));
 
     KB_CHECK(client.Stop(&error));
-    KB_CHECK(rec->last.cmd == KbCmdStop);
+    KB_CHECK(rec->last.cmd == KbDrvCmdStop);
 
     client.Disconnect();
     KB_CHECK(!rec->connected);

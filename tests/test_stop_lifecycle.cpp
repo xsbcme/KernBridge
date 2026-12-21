@@ -1,5 +1,5 @@
 /*
- * test_stop_lifecycle -- KbCmdStop is terminal for the Section worker.
+ * test_stop_lifecycle -- KbDrvCmdStop is terminal for the Section worker.
  * The client facade itself does not enforce that (a service facade can keep
  * dispatching IOCTLs after Stop), so this test uses a transport that models
  * the real worker: after Stop it refuses every subsequent Call. It also pins
@@ -40,7 +40,7 @@ public:
         reply->magic = KERNBRIDGE_PROTOCOL_MAGIC;
         reply->version = KERNBRIDGE_PROTOCOL_VERSION;
         reply->status = 0;
-        if (request.cmd == KbCmdStop) {
+        if (request.cmd == KbDrvCmdStop) {
             last_stop = request;
             stopped = true;
         }
@@ -65,7 +65,7 @@ int main() {
     KB_CHECK(s->stopped);
 
     // 1. Stop wire shape: all params zero, no data.
-    KB_CHECK(s->last_stop.cmd == KbCmdStop);
+    KB_CHECK(s->last_stop.cmd == KbDrvCmdStop);
     KB_CHECK(s->last_stop.magic == KERNBRIDGE_PROTOCOL_MAGIC);
     KB_CHECK(s->last_stop.version == KERNBRIDGE_PROTOCOL_VERSION);
     KB_CHECK_EQ(s->last_stop.p0, 0u);

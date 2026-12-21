@@ -3,7 +3,7 @@
  *
  * Four modes target the teardown/concurrency paths unit tests cannot reach:
  *   cycle          : load -> ping -> stop -> unload, repeated N times
- *   concurrent-stop: M clients connect to one section, all send KbCmdStop at once
+ *   concurrent-stop: M clients connect to one section, all send KbDrvCmdStop at once
  *   unload-vs-stop : one thread sends Stop while another stops/deletes the service
  *   rapid-reload   : load/unload with no ping in between (fast-return + init
  *                    cleanup path; approximates an interrupted KbCoreInit)

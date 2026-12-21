@@ -67,8 +67,8 @@ struct FakeSession {
                     uint32_t cmd = h->cmd;
                     h->status = 0;
                     h->out_size = 0;
-                    if (cmd == KbCmdPing) h->p0 = p0;
-                    if (cmd == KbCmdStop) running = false;
+                    if (cmd == KbDrvCmdPing) h->p0 = p0;
+                    if (cmd == KbDrvCmdStop) running = false;
                 }
                 SetEvent(response);
                 if (!running) {

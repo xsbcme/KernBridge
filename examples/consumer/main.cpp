@@ -36,7 +36,7 @@ int main()
     KB_HEADER req{};
     req.magic = KERNBRIDGE_PROTOCOL_MAGIC;
     req.version = KERNBRIDGE_PROTOCOL_VERSION;
-    req.cmd = KbCmdPing;
+    req.cmd = KbDrvCmdPing;
     const int32_t validated = KbValidateRequest(&req, KB_MAX_DATA_SIZE);
     if (validated != KB_STATUS_SUCCESS) return Fail("KbValidateRequest");
 

@@ -57,35 +57,46 @@ typedef unsigned long      size_t_kb;
 #define KB_DATA_OFFSET     0x1000u
 #define KB_MAX_DATA_SIZE   (KB_SHM_SIZE - KB_DATA_OFFSET)
 
-/* Wire commands. 1..16 are the original typed command set; 17..19 are the
-   unrestricted kernel-access extensions. IDs are fixed: an older driver sees
-   a command above KbCmdMax and rejects it as INVALID_DEVICE_REQUEST, while an
-   older client never emits these IDs, so mixing builds fails closed. Adding
+/* Driver protocol commands. 1..16 are the original typed command set; 17..19 are the
+   unrestricted kernel-access extensions; 20..22 are typed query extensions; 23..24
+   are the context-control extensions used by driver-level thread hijack. IDs are fixed:
+   an older driver sees a command above KbDrvCmdMax and rejects it as INVALID_DEVICE_REQUEST,
+   while an older client never emits these IDs, so mixing builds fails closed. Adding
    an ID does not change the header layout or the version, which stays 1. */
-enum {
-    KbCmdNone        = 0,
-    KbCmdPing        = 1,
-    KbCmdVersion     = 2,
-    KbCmdRead        = 3,   /* p0=pid p1=address p2=size            -> out=data */
-    KbCmdWrite       = 4,   /* p0=pid p1=address p2=size            <- in=data  */
-    KbCmdQuery       = 5,   /* p0=pid p1=address                    -> out=KB_REGION_INFO */
-    KbCmdProtect     = 6,   /* p0=pid p1=address p2=size p3=prot    -> p3=old_prot */
-    KbCmdAlloc       = 7,   /* p0=pid p1=size p2=prot               -> p1=base */
-    KbCmdFree        = 8,   /* p0=pid p1=address p2=size */
-    KbCmdThread      = 9,   /* p0=pid p1=start p2=arg p3=flags      -> p3=tid */
-    KbCmdProcInfo    = 10,  /* p0=pid                               -> out=KB_PROC_INFO */
-    KbCmdModuleEnum  = 11,  /* p0=pid                               -> out=KB_MODULE_ENTRY[] */
-    KbCmdThreadEnum  = 12,  /* p0=pid                               -> out=KB_THREAD_ENTRY[] */
-    KbCmdGetContext  = 13,  /* p0=pid p1=tid                        -> out=KB_CONTEXT_VIEW */
-    KbCmdSuspend     = 14,  /* p0=pid p1=tid */
-    KbCmdResume      = 15,  /* p0=pid p1=tid */
-    KbCmdStop        = 16,  /* worker thread shuts down and releases resources */
+typedef enum KB_DRIVER_COMMAND {
+    KbDrvCmdNone        = 0,
+    KbDrvCmdPing        = 1,
+    KbDrvCmdVersion     = 2,
+    KbDrvCmdReadMemory        = 3,   /* p0=pid p1=address p2=size            -> out=data */
+    KbDrvCmdWriteMemory       = 4,   /* p0=pid p1=address p2=size            <- in=data  */
+    KbDrvCmdQueryRegion       = 5,   /* p0=pid p1=address                    -> out=KB_REGION_INFO */
+    KbDrvCmdProtectMemory     = 6,   /* p0=pid p1=address p2=size p3=prot    -> p3=old_prot */
+    KbDrvCmdAllocMemory       = 7,   /* p0=pid p1=size p2=prot               -> p1=base */
+    KbDrvCmdFreeMemory        = 8,   /* p0=pid p1=address p2=size */
+    KbDrvCmdCreateThread      = 9,   /* p0=pid p1=start p2=arg p3=flags      -> p3=tid */
+    KbDrvCmdProcInfo     = 10, /* p0=pid                               -> out=KB_PROC_INFO */
+    KbDrvCmdModuleEnum   = 11, /* p0=pid                               -> out=KB_MODULE_ENTRY[] */
+    KbDrvCmdThreadEnum   = 12, /* p0=pid                               -> out=KB_THREAD_ENTRY[] */
+    KbDrvCmdGetContext   = 13, /* p0=pid p1=tid                        -> out=KB_CONTEXT_VIEW */
+    KbDrvCmdSuspendThread     = 14,  /* p0=pid p1=tid */
+    KbDrvCmdResumeThread      = 15,  /* p0=pid p1=tid */
+    KbDrvCmdStop        = 16,  /* worker thread shuts down and releases resources */
     /* Unrestricted extensions: no pid, arbitrary virtual address. */
-    KbCmdKernelRead  = 17,  /* p0=address p2=size   -> out=data (user or kernel VA) */
-    KbCmdKernelWrite = 18,  /* p0=address p2=size   <- in=data  (user or kernel VA) */
-    KbCmdCall        = 19,  /* in=data=KB_CALL_ARGS -> out=data=KB_CALL_RESULT */
-    KbCmdMax         = 19
-};
+    KbDrvCmdKernelRead  = 17,  /* p0=address p2=size   -> out=data (current kernel VA) */
+    KbDrvCmdKernelWrite = 18,  /* p0=address p2=size   <- in=data  (current kernel VA) */
+    KbDrvCmdCallKernel  = 19,  /* in=data=KB_CALL_ARGS -> out=data=KB_CALL_RESULT */
+    KbDrvCmdProcessIdentity = 20, /* p0=pid -> out=KB_PROCESS_IDENTITY */
+    KbDrvCmdRegionEnum      = 21, /* p0=pid p1=cursor -> out=KB_REGION_INFO[], p1=next/0 */
+    KbDrvCmdThreadInfo      = 22, /* p0=pid p1=tid -> out=KB_THREAD_INFO */
+    /* Context-control extensions: driver-level hijack (no new thread object).
+       SetContext carries a KB_CONTEXT_VIEW in the data region; StashContext writes
+       the full kernel-captured CONTEXT straight into a user VA of the target, so the
+       resume stub's NtContinue can restore every register without a 1232-byte wire
+       structure. */
+    KbDrvCmdSetContext      = 23, /* p0=pid p1=tid, in=data=KB_CONTEXT_VIEW */
+    KbDrvCmdStashContext    = 24, /* p0=pid p1=tid p2=user_va (full CONTEXT, >= 1232 bytes) */
+    KbDrvCmdMax = KbDrvCmdStashContext
+} KB_DRIVER_COMMAND;
 
 #pragma pack(push, 8)
 typedef struct KB_HEADER {
@@ -157,6 +168,34 @@ typedef struct KB_THREAD_ENTRY {
     uint32_t reserved;
 } KB_THREAD_ENTRY;
 
+/* Stable process identity returned by KbDrvCmdProcessIdentity. image_name is
+   the kernel-provided ANSI image name and is always NUL-terminated. */
+typedef struct KB_PROCESS_IDENTITY {
+    uint32_t pid;
+    uint32_t parent_pid;
+    uint32_t session_id;
+    uint32_t reserved0;
+    uint64_t image_base;
+    uint64_t peb;
+    uint64_t create_time; /* Windows FILETIME: 100 ns since 1601-01-01 UTC */
+    char image_name[16];
+} KB_PROCESS_IDENTITY;
+
+/* Detailed thread information. The values come from the exported thread
+   query path and remain useful without build-specific ETHREAD offsets. */
+typedef struct KB_THREAD_INFO {
+    uint32_t tid;
+    uint32_t pid;
+    int32_t  exit_status;
+    uint32_t reserved0;
+    uint64_t teb;
+    uint64_t start_address;
+    uint64_t affinity_mask;
+    int32_t  priority;
+    int32_t  base_priority;
+    uint32_t reserved1;
+} KB_THREAD_INFO;
+
 /* Amd64 CONTEXT subset: integer regs + RIP. Deliberately not the full CONTEXT. */
 typedef struct KB_CONTEXT_VIEW {
     uint64_t rip;
@@ -170,7 +209,7 @@ typedef struct KB_CONTEXT_VIEW {
 } KB_CONTEXT_VIEW;
 #pragma pack(pop)
 
-/* Capability bitset returned by KbCmdVersion. */
+/* Capability bitset returned by KbDrvCmdVersion. */
 #define KB_CAP_MEMORY     0x00000001u
 #define KB_CAP_PROCESS    0x00000002u
 #define KB_CAP_THREAD     0x00000004u
@@ -180,6 +219,12 @@ typedef struct KB_CONTEXT_VIEW {
    extended command set before sending it. */
 #define KB_CAP_KERNEL_RW  0x00000010u
 #define KB_CAP_CALL       0x00000020u
+#define KB_CAP_PROCESS_DETAIL 0x00000040u
+#define KB_CAP_REGION_ENUM    0x00000080u
+#define KB_CAP_THREAD_DETAIL  0x00000100u
+/* Driver can set a thread's context and stash a full CONTEXT into the target.
+   This is what enables driver-level hijack without creating a thread object. */
+#define KB_CAP_CONTEXT        0x00000200u
 
 /* Generic kernel call. The call target and every argument are opaque 64-bit
    values; the kernel reinterpret-casts target to a function pointer of the
@@ -219,6 +264,8 @@ static_assert(sizeof(KERNBRIDGE_PING) == 8, "ping layout");
 static_assert(sizeof(KB_PROC_INFO) == 32, "proc info layout");
 static_assert(sizeof(KB_REGION_INFO) == 40, "region info layout");
 static_assert(sizeof(KB_CONTEXT_VIEW) == 160, "context view layout");
+static_assert(sizeof(KB_PROCESS_IDENTITY) == 56, "process identity layout");
+static_assert(sizeof(KB_THREAD_INFO) == 56, "thread info layout");
 static_assert(sizeof(KB_CALL_ARGS) == 80, "call args layout");
 static_assert(sizeof(KB_CALL_RESULT) == 16, "call result layout");
 static_assert(KB_CALL_MAX_ARGS == 8, "call arity fixed on the wire");
@@ -231,6 +278,8 @@ typedef char kb_assert_version_16[(sizeof(KERNBRIDGE_VERSION_INFO) == 16) ? 1 : 
 typedef char kb_assert_ping_8[(sizeof(KERNBRIDGE_PING) == 8) ? 1 : -1];
 typedef char kb_assert_call_args_80[(sizeof(KB_CALL_ARGS) == 80) ? 1 : -1];
 typedef char kb_assert_call_result_16[(sizeof(KB_CALL_RESULT) == 16) ? 1 : -1];
+typedef char kb_assert_process_identity_56[(sizeof(KB_PROCESS_IDENTITY) == 56) ? 1 : -1];
+typedef char kb_assert_thread_info_56[(sizeof(KB_THREAD_INFO) == 56) ? 1 : -1];
 #endif
 
 /* ------------------------------------------------------------------ *
@@ -249,13 +298,20 @@ typedef char kb_assert_call_result_16[(sizeof(KB_CALL_RESULT) == 16) ? 1 : -1];
  * verbatim. data_capacity is the usable byte count of the data region
  * (section: KB_SHM_SIZE - KB_DATA_OFFSET; IOCTL: buffer - 72).
  * ------------------------------------------------------------------ */
+#define KB_REGION_ENUM_START 0x10000ull
+#define KB_REGION_ENUM_LIMIT 0x00007FFFFFFF0000ull
+#define KB_MAX_REGION_ENTRIES 256u
+
 static __inline int32_t KbValidateRequest(const KB_HEADER* h, uint32_t data_capacity)
 {
+    /* Local VA limit: the shared KB_USER_VA_LIMIT is declared later in this
+       header, so the validator cannot reference it at this point. */
+    const uint64_t user_va_limit = 0x00007FFFFFFFFFFFULL;
     if (h == 0) return KB_STATUS_INVALID_PARAMETER;
     if (h->magic != KERNBRIDGE_PROTOCOL_MAGIC) return KB_STATUS_INVALID_DEVICE_REQUEST;
     if (h->version != KERNBRIDGE_PROTOCOL_VERSION) return KB_STATUS_REVISION_MISMATCH;
-    /* KbCmdNone is not a command; nothing above KbCmdMax is defined. */
-    if (h->cmd == KbCmdNone || h->cmd > KbCmdMax) return KB_STATUS_INVALID_DEVICE_REQUEST;
+    /* KbDrvCmdNone is not a command; nothing above KbDrvCmdMax is defined. */
+    if (h->cmd == KbDrvCmdNone || h->cmd > KbDrvCmdMax) return KB_STATUS_INVALID_DEVICE_REQUEST;
 
     /* Sizes are byte counts. A 64-bit field that does not fit in 32 bits can
        never be valid, and anything past the data region would make the
@@ -264,12 +320,12 @@ static __inline int32_t KbValidateRequest(const KB_HEADER* h, uint32_t data_capa
     if (h->out_capacity > data_capacity) return KB_STATUS_BUFFER_TOO_SMALL;
 
     switch (h->cmd) {
-    case KbCmdRead:
+    case KbDrvCmdReadMemory:
         if (h->p2 == 0 || h->p2 > data_capacity) return KB_STATUS_BUFFER_TOO_SMALL;
         if (h->out_capacity < h->p2) return KB_STATUS_BUFFER_TOO_SMALL;
         break;
 
-    case KbCmdWrite:
+    case KbDrvCmdWriteMemory:
         /* Payload lives in the data region. Bound p2 by the region and by
            what the client declared it copied, or the kernel would read
            past the view into unmapped pool. */
@@ -277,46 +333,46 @@ static __inline int32_t KbValidateRequest(const KB_HEADER* h, uint32_t data_capa
         if (h->in_size < h->p2) return KB_STATUS_BUFFER_TOO_SMALL;
         break;
 
-    case KbCmdVersion:
+    case KbDrvCmdVersion:
         if (h->out_capacity < sizeof(KERNBRIDGE_VERSION_INFO)) return KB_STATUS_BUFFER_TOO_SMALL;
         break;
 
-    case KbCmdQuery:
+    case KbDrvCmdQueryRegion:
         if (h->out_capacity < sizeof(KB_REGION_INFO)) return KB_STATUS_BUFFER_TOO_SMALL;
         break;
 
-    case KbCmdProcInfo:
+    case KbDrvCmdProcInfo:
         if (h->out_capacity < sizeof(KB_PROC_INFO)) return KB_STATUS_BUFFER_TOO_SMALL;
         break;
 
-    case KbCmdGetContext:
+    case KbDrvCmdGetContext:
         if (h->out_capacity < sizeof(KB_CONTEXT_VIEW)) return KB_STATUS_BUFFER_TOO_SMALL;
         break;
 
-    case KbCmdAlloc:
+    case KbDrvCmdAllocMemory:
         /* p1 is the byte count and reaches the kernel as a ULONG; anything
            wider would be silently truncated into a different allocation. */
         if (h->p1 == 0 || h->p1 > 0xFFFFFFFFull) return KB_STATUS_INVALID_PARAMETER;
         break;
 
-    case KbCmdProtect:
+    case KbDrvCmdProtectMemory:
         if (h->p2 == 0 || h->p2 > 0xFFFFFFFFull) return KB_STATUS_INVALID_PARAMETER;
         break;
 
-    case KbCmdFree:
+    case KbDrvCmdFreeMemory:
         if (h->p2 > 0xFFFFFFFFull) return KB_STATUS_INVALID_PARAMETER;
         break;
 
     /* Unrestricted VA access: no pid, but every byte still lives inside the
        declared data region. Keeping these bounds is what prevents a wild
        in_size/out_capacity from turning the call into a kernel over-read. */
-    case KbCmdKernelRead:
+    case KbDrvCmdKernelRead:
         if (h->p0 == 0) return KB_STATUS_INVALID_PARAMETER;
         if (h->p2 == 0 || h->p2 > data_capacity) return KB_STATUS_BUFFER_TOO_SMALL;
         if (h->out_capacity < h->p2) return KB_STATUS_BUFFER_TOO_SMALL;
         break;
 
-    case KbCmdKernelWrite:
+    case KbDrvCmdKernelWrite:
         if (h->p0 == 0) return KB_STATUS_INVALID_PARAMETER;
         if (h->p2 == 0 || h->p2 > data_capacity) return KB_STATUS_BUFFER_TOO_SMALL;
         if (h->in_size < h->p2) return KB_STATUS_BUFFER_TOO_SMALL;
@@ -325,9 +381,51 @@ static __inline int32_t KbValidateRequest(const KB_HEADER* h, uint32_t data_capa
     /* Both KB_CALL_ARGS (in) and KB_CALL_RESULT (out) share the data region.
        Requiring each declared size separately means the kernel never reads
        arguments the caller did not send, nor writes past the caller's view. */
-    case KbCmdCall:
+    case KbDrvCmdCallKernel:
         if (h->in_size < sizeof(KB_CALL_ARGS)) return KB_STATUS_BUFFER_TOO_SMALL;
         if (h->out_capacity < sizeof(KB_CALL_RESULT)) return KB_STATUS_BUFFER_TOO_SMALL;
+        break;
+
+    case KbDrvCmdProcessIdentity:
+        if (h->p0 == 0 || h->p0 > 0xFFFFFFFFull || h->in_size != 0) return KB_STATUS_INVALID_PARAMETER;
+        if (h->out_capacity < sizeof(KB_PROCESS_IDENTITY)) return KB_STATUS_BUFFER_TOO_SMALL;
+        break;
+
+    case KbDrvCmdRegionEnum:
+        if (h->p0 == 0 || h->p0 > 0xFFFFFFFFull || h->in_size != 0 ||
+            (h->p1 != 0 && (h->p1 < KB_REGION_ENUM_START || h->p1 >= KB_REGION_ENUM_LIMIT))) {
+            return KB_STATUS_INVALID_PARAMETER;
+        }
+        if (h->out_capacity < sizeof(KB_REGION_INFO)) return KB_STATUS_BUFFER_TOO_SMALL;
+        if ((h->out_capacity % sizeof(KB_REGION_INFO)) != 0 ||
+            h->out_capacity / sizeof(KB_REGION_INFO) > KB_MAX_REGION_ENTRIES) {
+            return KB_STATUS_INVALID_PARAMETER;
+        }
+        break;
+
+    case KbDrvCmdThreadInfo:
+        if (h->p0 == 0 || h->p0 > 0xFFFFFFFFull || h->p1 == 0 ||
+            h->p1 > 0xFFFFFFFFull || h->in_size != 0) return KB_STATUS_INVALID_PARAMETER;
+        if (h->out_capacity < sizeof(KB_THREAD_INFO)) return KB_STATUS_BUFFER_TOO_SMALL;
+        break;
+
+    case KbDrvCmdSetContext:
+        /* The view travels in the data region. Requiring the exact size keeps
+           the kernel from reading uninitialised bytes into a thread CONTEXT. */
+        if (h->p0 == 0 || h->p0 > 0xFFFFFFFFull || h->p1 == 0 ||
+            h->p1 > 0xFFFFFFFFull) return KB_STATUS_INVALID_PARAMETER;
+        if (h->in_size < sizeof(KB_CONTEXT_VIEW)) return KB_STATUS_BUFFER_TOO_SMALL;
+        break;
+
+    case KbDrvCmdStashContext:
+        /* p2 is a user VA in the target; the kernel writes sizeof(CONTEXT)
+           there. Bound both the VA and the region capacity. CONTEXT is 1232
+           bytes on amd64; use a conservative floor so a layout change cannot
+           silently truncate. */
+        if (h->p0 == 0 || h->p0 > 0xFFFFFFFFull || h->p1 == 0 ||
+            h->p1 > 0xFFFFFFFFull || h->p2 == 0 || h->p2 >= user_va_limit ||
+            h->in_size != 0) return KB_STATUS_INVALID_PARAMETER;
+        if (h->p2 > user_va_limit - 1232ull) return KB_STATUS_INVALID_PARAMETER;
         break;
 
     default:
@@ -339,9 +437,10 @@ static __inline int32_t KbValidateRequest(const KB_HEADER* h, uint32_t data_capa
 /* True when the data region carries request payload, i.e. must not be
    zeroed before dispatch. Write/KernelWrite carry raw bytes; Call carries
    KB_CALL_ARGS. Zeroing any of these would destroy the caller's input. */
-static __inline int KbCmdUsesDataRegionAsInput(uint32_t cmd)
+static __inline int KbDrvUsesDataRegionAsInput(uint32_t cmd)
 {
-    return cmd == KbCmdWrite || cmd == KbCmdKernelWrite || cmd == KbCmdCall;
+    return cmd == KbDrvCmdWriteMemory || cmd == KbDrvCmdKernelWrite ||
+           cmd == KbDrvCmdCallKernel || cmd == KbDrvCmdSetContext;
 }
 
 /* Hard caps on walk-based enumeration. A target process can corrupt its own
@@ -351,11 +450,24 @@ static __inline int KbCmdUsesDataRegionAsInput(uint32_t cmd)
 
 /* Highest user-mode VA on x64 with 4-level paging. Typed memory and thread
    primitives accept only addresses below this; kernel addresses belong to the
-   unrestricted commands. One definition shared by kernel and tests, so a
-   primitive cannot end up with a looser bound than the one its sibling uses. */
+   unrestricted commands. ReadMemory is the exception: it accepts both halves
+   so one call can read any readable VA of any target process. One definition
+   shared by kernel and tests, so a primitive cannot end up with a looser
+   bound than the one its sibling uses. */
 #define KB_USER_VA_LIMIT 0x00007FFFFFFFFFFFULL
+
+/* Start of the upper (kernel) address half. On LA57 kernels the whole range
+   from here is canonical; on 4-level kernels the part below
+   0xFFFF800000000000 is non-canonical and KbValidateVa rejects it. The hole
+   between KB_USER_VA_LIMIT and this bound is never a valid address. */
+#define KB_KERNEL_VA_START 0xFF00000000000000ULL
 
 static __inline int KbIsUserVa(uint64_t va)
 {
     return va != 0 && va < KB_USER_VA_LIMIT;
+}
+
+static __inline int KbIsKernelVa(uint64_t va)
+{
+    return va >= KB_KERNEL_VA_START;
 }

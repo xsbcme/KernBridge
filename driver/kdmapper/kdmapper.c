@@ -24,7 +24,7 @@ NTSTATUS KbFacadeInit(PDRIVER_OBJECT driver_object)
 VOID KbFacadeUnload(PDRIVER_OBJECT driver_object)
 {
     UNREFERENCED_PARAMETER(driver_object);
-    /* kdmapper has no DriverUnload callback. Teardown goes through KbCmdStop. */
+    /* kdmapper has no DriverUnload callback. Teardown goes through KbDrvCmdStop. */
 }
 
 NTSTATUS DriverEntry(PDRIVER_OBJECT driver_object, PUNICODE_STRING registry_path)

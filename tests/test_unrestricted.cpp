@@ -32,7 +32,7 @@ public:
         reply->magic = KERNBRIDGE_PROTOCOL_MAGIC;
         reply->version = KERNBRIDGE_PROTOCOL_VERSION;
         reply->status = 0;
-        if (request.cmd == KbCmdCall && data != nullptr &&
+        if (request.cmd == KbDrvCmdCallKernel && data != nullptr &&
             capacity >= sizeof(KB_CALL_ARGS)) {
             KB_CALL_ARGS args{};
             std::memcpy(&args, data, sizeof(args));
@@ -87,10 +87,10 @@ int main() {
 
     /* 3. Command IDs are dense and the max is the last extension. */
     {
-        KB_CHECK(KbCmdKernelRead == KbCmdStop + 1);
-        KB_CHECK(KbCmdKernelWrite == KbCmdStop + 2);
-        KB_CHECK(KbCmdCall == KbCmdStop + 3);
-        KB_CHECK(KbCmdMax == KbCmdCall);
+        KB_CHECK(KbDrvCmdKernelRead == KbDrvCmdStop + 1);
+        KB_CHECK(KbDrvCmdKernelWrite == KbDrvCmdStop + 2);
+        KB_CHECK(KbDrvCmdCallKernel == KbDrvCmdStop + 3);
+        KB_CHECK(KbDrvCmdMax >= KbDrvCmdCallKernel);
     }
 
     /* 4. Generic call result: success path sums args; fault path reports an
@@ -108,7 +108,7 @@ int main() {
                                &ret, &exception, &error));
     KB_CHECK_EQ(ret, 6ull);
     KB_CHECK_EQ(exception, 0);
-    KB_CHECK_EQ(rec->last.cmd, static_cast<uint32_t>(KbCmdCall));
+    KB_CHECK_EQ(rec->last.cmd, static_cast<uint32_t>(KbDrvCmdCallKernel));
 
     ret = 0xFFFFull;
     exception = 0;
@@ -132,7 +132,7 @@ int main() {
     /* 7. A huge VA is still a plain uint64_t on the wire. */
     unsigned char byte = 0;
     KB_CHECK(client.KernelRead(0xFFFFFFFFFFFFF000ull, &byte, 1, &error));
-    KB_CHECK_EQ(rec->last.cmd, static_cast<uint32_t>(KbCmdKernelRead));
+    KB_CHECK_EQ(rec->last.cmd, static_cast<uint32_t>(KbDrvCmdKernelRead));
     KB_CHECK_EQ(rec->last.p0, 0xFFFFFFFFFFFFF000ull);
     KB_CHECK_EQ(rec->last.p2, 1u);
 

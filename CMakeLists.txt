@@ -41,6 +41,7 @@ target_include_directories(kernbridge_protocol INTERFACE
 
 add_library(kernbridge_client STATIC
     client/client.cpp
+    client/cfg.cpp
     client/transport_ioctl.cpp
     client/transport_section.cpp
     client/discovery.cpp)

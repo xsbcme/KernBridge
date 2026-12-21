@@ -8,6 +8,7 @@
 #include <kernbridge/client.hpp>
 #include <cstring>
 #include <utility>
+#include <vector>
 
 namespace {
 
@@ -104,7 +105,7 @@ kernbridge::TransportKind KernBridgeClient::transport_kind() const {
 bool KernBridgeClient::GetVersion(KERNBRIDGE_VERSION_INFO* info, std::string* error) const {
     if (info == nullptr) { if (error) *error = "null info"; return false; }
     KB_HEADER reply{};
-    if (!impl_->Invoke(MakeHeader(KbCmdVersion, 0, 0, 0, 0, 0, sizeof(*info)),
+    if (!impl_->Invoke(MakeHeader(KbDrvCmdVersion, 0, 0, 0, 0, 0, sizeof(*info)),
                        info, sizeof(*info), &reply, error)) return false;
     if (reply.out_size < sizeof(*info)) { if (error) *error = "short version reply"; return false; }
     return reply.status >= 0;
@@ -113,7 +114,7 @@ bool KernBridgeClient::GetVersion(KERNBRIDGE_VERSION_INFO* info, std::string* er
 bool KernBridgeClient::Ping(uint32_t nonce, KERNBRIDGE_PING* reply_out, std::string* error) const {
     if (reply_out == nullptr) { if (error) *error = "null reply"; return false; }
     KB_HEADER reply{};
-    if (!impl_->Invoke(MakeHeader(KbCmdPing, nonce, 0, 0, 0, 0, 0),
+    if (!impl_->Invoke(MakeHeader(KbDrvCmdPing, nonce, 0, 0, 0, 0, 0),
                        nullptr, 0, &reply, error)) return false;
     reply_out->nonce = static_cast<uint32_t>(reply.p0);
     reply_out->reserved = 0;
@@ -123,11 +124,44 @@ bool KernBridgeClient::Ping(uint32_t nonce, KERNBRIDGE_PING* reply_out, std::str
 bool KernBridgeClient::ReadMemory(uint32_t pid, uint64_t address, void* out,
                                   size_t size, std::string* error) const {
     if (out == nullptr || size == 0) { if (error) *error = "invalid buffer"; return false; }
-    if (!FitsDataRegion(size, error)) return false;
-    KB_HEADER reply{};
-    return impl_->Invoke(MakeHeader(KbCmdRead, pid, address, size, 0, 0,
-                                    static_cast<uint32_t>(size)),
-                         out, size, &reply, error);
+    if (size - 1 > UINT64_MAX - address) {
+        if (error) *error = "read range wraps the address space";
+        return false;
+    }
+    const uint64_t last = address + (size - 1);
+    const bool user_range = address != 0 && last < KB_USER_VA_LIMIT;
+    const bool kernel_range = address >= KB_KERNEL_VA_START;
+    if (!user_range && !kernel_range) {
+        if (error) *error = "read range crosses a non-canonical address";
+        return false;
+    }
+
+    /* One wire reply fits in one data region; a larger caller request is
+       split here so the transport limit never becomes an SDK read limit. */
+    auto* cursor = static_cast<unsigned char*>(out);
+    size_t done = 0;
+    while (done < size) {
+        size_t chunk = size - done;
+        if (chunk > KB_MAX_DATA_SIZE) chunk = KB_MAX_DATA_SIZE;
+        KB_HEADER reply{};
+        if (!impl_->Invoke(MakeHeader(KbDrvCmdReadMemory, pid, address + done,
+                                      chunk, 0, 0, static_cast<uint32_t>(chunk)),
+                           cursor + done, chunk, &reply, error)) {
+            if (error != nullptr && done != 0) {
+                *error = "read failed after " + std::to_string(done) + " of " +
+                         std::to_string(size) + " bytes: " + *error;
+            }
+            return false;
+        }
+        if (reply.out_size != chunk) {
+            if (error) *error = "short memory read reply (" +
+                                std::to_string(reply.out_size) + " of " +
+                                std::to_string(chunk) + " bytes)";
+            return false;
+        }
+        done += chunk;
+    }
+    return true;
 }
 
 bool KernBridgeClient::WriteMemory(uint32_t pid, uint64_t address, const void* in,
@@ -136,7 +170,7 @@ bool KernBridgeClient::WriteMemory(uint32_t pid, uint64_t address, const void* i
     if (!FitsDataRegion(size, error)) return false;
     KB_HEADER reply{};
     /* const_cast: the wire API writes only on Read commands; Write copies in. */
-    return impl_->Invoke(MakeHeader(KbCmdWrite, pid, address, size, 0,
+    return impl_->Invoke(MakeHeader(KbDrvCmdWriteMemory, pid, address, size, 0,
                                     static_cast<uint32_t>(size), 0),
                          const_cast<void*>(in), size, &reply, error);
 }
@@ -145,7 +179,7 @@ bool KernBridgeClient::QueryRegion(uint32_t pid, uint64_t address, KB_REGION_INF
                                    std::string* error) const {
     if (info == nullptr) { if (error) *error = "null info"; return false; }
     KB_HEADER reply{};
-    return impl_->Invoke(MakeHeader(KbCmdQuery, pid, address, 0, 0, 0, sizeof(*info)),
+    return impl_->Invoke(MakeHeader(KbDrvCmdQueryRegion, pid, address, 0, 0, 0, sizeof(*info)),
                          info, sizeof(*info), &reply, error);
 }
 
@@ -154,7 +188,7 @@ bool KernBridgeClient::ProtectMemory(uint32_t pid, uint64_t address, size_t size
                                      std::string* error) const {
     if (old_protect == nullptr) { if (error) *error = "null old_protect"; return false; }
     KB_HEADER reply{};
-    if (!impl_->Invoke(MakeHeader(KbCmdProtect, pid, address, size, new_protect, 0, 0),
+    if (!impl_->Invoke(MakeHeader(KbDrvCmdProtectMemory, pid, address, size, new_protect, 0, 0),
                        nullptr, 0, &reply, error)) return false;
     *old_protect = static_cast<uint32_t>(reply.p3);
     return true;
@@ -164,7 +198,7 @@ bool KernBridgeClient::AllocMemory(uint32_t pid, size_t size, uint32_t protect,
                                    uint64_t* base, std::string* error) const {
     if (base == nullptr) { if (error) *error = "null base"; return false; }
     KB_HEADER reply{};
-    if (!impl_->Invoke(MakeHeader(KbCmdAlloc, pid, size, protect, 0, 0, 0),
+    if (!impl_->Invoke(MakeHeader(KbDrvCmdAllocMemory, pid, size, protect, 0, 0, 0),
                        nullptr, 0, &reply, error)) return false;
     *base = reply.p1;
     return true;
@@ -173,15 +207,35 @@ bool KernBridgeClient::AllocMemory(uint32_t pid, size_t size, uint32_t protect,
 bool KernBridgeClient::FreeMemory(uint32_t pid, uint64_t address, size_t size,
                                   std::string* error) const {
     KB_HEADER reply{};
-    return impl_->Invoke(MakeHeader(KbCmdFree, pid, address, size, 0, 0, 0),
+    return impl_->Invoke(MakeHeader(KbDrvCmdFreeMemory, pid, address, size, 0, 0, 0),
                          nullptr, 0, &reply, error);
 }
 
 bool KernBridgeClient::ProcInfo(uint32_t pid, KB_PROC_INFO* info, std::string* error) const {
     if (info == nullptr) { if (error) *error = "null info"; return false; }
     KB_HEADER reply{};
-    return impl_->Invoke(MakeHeader(KbCmdProcInfo, pid, 0, 0, 0, 0, sizeof(*info)),
+    return impl_->Invoke(MakeHeader(KbDrvCmdProcInfo, pid, 0, 0, 0, 0, sizeof(*info)),
                          info, sizeof(*info), &reply, error);
+}
+
+bool KernBridgeClient::ProcessIdentity(uint32_t pid, KB_PROCESS_IDENTITY* info,
+                                       std::string* error) const {
+    if (info == nullptr) { if (error) *error = "null info"; return false; }
+    const KB_HEADER request = MakeHeader(KbDrvCmdProcessIdentity, pid, 0, 0, 0, 0, sizeof(*info));
+    if (KbValidateRequest(&request, sizeof(*info)) != KB_STATUS_SUCCESS) {
+        if (error) *error = "invalid process identity request";
+        return false;
+    }
+    KB_HEADER reply{};
+    KB_PROCESS_IDENTITY result{};
+    if (!impl_->Invoke(request, &result, sizeof(result), &reply, error)) return false;
+    if (reply.out_size != sizeof(result) || result.pid != pid ||
+        result.image_name[15] != '\0' || result.reserved0 != 0) {
+        if (error) *error = "malformed process identity reply";
+        return false;
+    }
+    *info = result;
+    return true;
 }
 
 /* Single module-enumeration path: the kernel scans MEM_IMAGE VAD regions.
@@ -195,7 +249,7 @@ bool KernBridgeClient::ModuleEnum(uint32_t pid, KB_MODULE_ENTRY* modules,
     }
     KB_HEADER reply{};
     size_t bytes = capacity * sizeof(KB_MODULE_ENTRY);
-    if (!impl_->Invoke(MakeHeader(KbCmdModuleEnum, pid, 0, 0, 0, 0,
+    if (!impl_->Invoke(MakeHeader(KbDrvCmdModuleEnum, pid, 0, 0, 0, 0,
                                   static_cast<uint32_t>(bytes)),
                        modules, bytes, &reply, error)) return false;
     *count = reply.out_size / sizeof(KB_MODULE_ENTRY);
@@ -211,10 +265,78 @@ bool KernBridgeClient::ThreadEnum(uint32_t pid, KB_THREAD_ENTRY* threads,
     }
     KB_HEADER reply{};
     size_t bytes = capacity * sizeof(KB_THREAD_ENTRY);
-    if (!impl_->Invoke(MakeHeader(KbCmdThreadEnum, pid, 0, 0, 0, 0,
+    if (!impl_->Invoke(MakeHeader(KbDrvCmdThreadEnum, pid, 0, 0, 0, 0,
                                   static_cast<uint32_t>(bytes)),
                        threads, bytes, &reply, error)) return false;
     *count = reply.out_size / sizeof(KB_THREAD_ENTRY);
+    return true;
+}
+
+bool KernBridgeClient::RegionEnum(uint32_t pid, uint64_t cursor, KB_REGION_INFO* regions,
+                                  size_t capacity, size_t* count, uint64_t* next_cursor,
+                                  std::string* error) const {
+    if (count != nullptr) *count = 0;
+    if (next_cursor != nullptr) *next_cursor = 0;
+    if (regions == nullptr || count == nullptr || next_cursor == nullptr ||
+        capacity == 0 || capacity > KB_MAX_REGION_ENTRIES) {
+        if (error) *error = "invalid region page buffer";
+        return false;
+    }
+    const size_t bytes = capacity * sizeof(KB_REGION_INFO);
+    const KB_HEADER request = MakeHeader(KbDrvCmdRegionEnum, pid, cursor, 0, 0, 0,
+                                         static_cast<uint32_t>(bytes));
+    if (KbValidateRequest(&request, static_cast<uint32_t>(bytes)) != KB_STATUS_SUCCESS) {
+        if (error) *error = "invalid region cursor or PID";
+        return false;
+    }
+    std::vector<KB_REGION_INFO> page(capacity);
+    KB_HEADER reply{};
+    if (!impl_->Invoke(request, page.data(), bytes, &reply, error)) return false;
+    if (reply.out_size > bytes || (reply.out_size % sizeof(KB_REGION_INFO)) != 0) {
+        if (error) *error = "malformed region page size";
+        return false;
+    }
+    const size_t returned = reply.out_size / sizeof(KB_REGION_INFO);
+    uint64_t position = cursor == 0 ? KB_REGION_ENUM_START : cursor;
+    for (size_t i = 0; i < returned; ++i) {
+        const auto& region = page[i];
+        if (region.base_address > position || region.region_size == 0 ||
+            region.base_address >= KB_REGION_ENUM_LIMIT ||
+            region.region_size > KB_REGION_ENUM_LIMIT - region.base_address ||
+            region.base_address + region.region_size <= position || region.reserved != 0) {
+            if (error) *error = "malformed region entry";
+            return false;
+        }
+        position = region.base_address + region.region_size;
+    }
+    const uint64_t expected_next = position == KB_REGION_ENUM_LIMIT ? 0 : position;
+    if (returned == 0 || reply.p1 != expected_next) {
+        if (error) *error = "malformed region continuation cursor";
+        return false;
+    }
+    std::memcpy(regions, page.data(), reply.out_size);
+    *count = returned;
+    *next_cursor = reply.p1;
+    return true;
+}
+
+bool KernBridgeClient::ThreadInfo(uint32_t pid, uint32_t tid, KB_THREAD_INFO* info,
+                                  std::string* error) const {
+    if (info == nullptr) { if (error) *error = "null info"; return false; }
+    const KB_HEADER request = MakeHeader(KbDrvCmdThreadInfo, pid, tid, 0, 0, 0, sizeof(*info));
+    if (KbValidateRequest(&request, sizeof(*info)) != KB_STATUS_SUCCESS) {
+        if (error) *error = "invalid thread identity";
+        return false;
+    }
+    KB_HEADER reply{};
+    KB_THREAD_INFO result{};
+    if (!impl_->Invoke(request, &result, sizeof(result), &reply, error)) return false;
+    if (reply.out_size != sizeof(result) || result.pid != pid || result.tid != tid ||
+        result.reserved0 != 0 || result.reserved1 != 0) {
+        if (error) *error = "malformed thread info reply";
+        return false;
+    }
+    *info = result;
     return true;
 }
 
@@ -222,19 +344,40 @@ bool KernBridgeClient::GetContext(uint32_t pid, uint32_t tid, KB_CONTEXT_VIEW* v
                                   std::string* error) const {
     if (view == nullptr) { if (error) *error = "null view"; return false; }
     KB_HEADER reply{};
-    return impl_->Invoke(MakeHeader(KbCmdGetContext, pid, tid, 0, 0, 0, sizeof(*view)),
+    return impl_->Invoke(MakeHeader(KbDrvCmdGetContext, pid, tid, 0, 0, 0, sizeof(*view)),
                          view, sizeof(*view), &reply, error);
+}
+
+bool KernBridgeClient::SetContext(uint32_t pid, uint32_t tid,
+                                  const KB_CONTEXT_VIEW* view,
+                                  std::string* error) const {
+    if (view == nullptr) { if (error) *error = "null view"; return false; }
+    /* Cast off const: Invoke uses one buffer for both directions; the kernel
+       handler for SetContext reads in_size bytes and writes nothing back. */
+    void* payload = const_cast<KB_CONTEXT_VIEW*>(view);
+    KB_HEADER reply{};
+    return impl_->Invoke(
+        MakeHeader(KbDrvCmdSetContext, pid, tid, 0, 0,
+                   static_cast<uint32_t>(sizeof(*view)), 0),
+        payload, sizeof(*view), &reply, error);
+}
+
+bool KernBridgeClient::StashContext(uint32_t pid, uint32_t tid, uint64_t user_va,
+                                    std::string* error) const {
+    KB_HEADER reply{};
+    return impl_->Invoke(MakeHeader(KbDrvCmdStashContext, pid, tid, user_va, 0, 0, 0),
+                         nullptr, 0, &reply, error);
 }
 
 bool KernBridgeClient::SuspendThread(uint32_t pid, uint32_t tid, std::string* error) const {
     KB_HEADER reply{};
-    return impl_->Invoke(MakeHeader(KbCmdSuspend, pid, tid, 0, 0, 0, 0),
+    return impl_->Invoke(MakeHeader(KbDrvCmdSuspendThread, pid, tid, 0, 0, 0, 0),
                          nullptr, 0, &reply, error);
 }
 
 bool KernBridgeClient::ResumeThread(uint32_t pid, uint32_t tid, std::string* error) const {
     KB_HEADER reply{};
-    return impl_->Invoke(MakeHeader(KbCmdResume, pid, tid, 0, 0, 0, 0),
+    return impl_->Invoke(MakeHeader(KbDrvCmdResumeThread, pid, tid, 0, 0, 0, 0),
                          nullptr, 0, &reply, error);
 }
 
@@ -242,7 +385,7 @@ bool KernBridgeClient::CreateThread(uint32_t pid, uint64_t start, uint64_t arg,
                                     uint32_t flags, uint32_t* tid, std::string* error) const {
     if (tid == nullptr) { if (error) *error = "null tid"; return false; }
     KB_HEADER reply{};
-    if (!impl_->Invoke(MakeHeader(KbCmdThread, pid, start, arg, flags, 0, 0),
+    if (!impl_->Invoke(MakeHeader(KbDrvCmdCreateThread, pid, start, arg, flags, 0, 0),
                        nullptr, 0, &reply, error)) return false;
     *tid = static_cast<uint32_t>(reply.p3);
     return true;
@@ -253,7 +396,7 @@ bool KernBridgeClient::KernelRead(uint64_t address, void* out,
     if (out == nullptr || size == 0) { if (error) *error = "invalid buffer"; return false; }
     if (!FitsDataRegion(size, error)) return false;
     KB_HEADER reply{};
-    return impl_->Invoke(MakeHeader(KbCmdKernelRead, address, 0, size, 0, 0,
+    return impl_->Invoke(MakeHeader(KbDrvCmdKernelRead, address, 0, size, 0, 0,
                                     static_cast<uint32_t>(size)),
                          out, size, &reply, error);
 }
@@ -263,7 +406,7 @@ bool KernBridgeClient::KernelWrite(uint64_t address, const void* in,
     if (in == nullptr || size == 0) { if (error) *error = "invalid buffer"; return false; }
     if (!FitsDataRegion(size, error)) return false;
     KB_HEADER reply{};
-    return impl_->Invoke(MakeHeader(KbCmdKernelWrite, address, 0, size, 0,
+    return impl_->Invoke(MakeHeader(KbDrvCmdKernelWrite, address, 0, size, 0,
                                     static_cast<uint32_t>(size), 0),
                          const_cast<void*>(in), size, &reply, error);
 }
@@ -287,7 +430,7 @@ bool KernBridgeClient::CallKernel(uint64_t target, const uint64_t* args, size_t 
     for (size_t i = 0; i < argc; ++i) request.arg[i] = args[i];
 
     KB_HEADER reply{};
-    if (!impl_->Invoke(MakeHeader(KbCmdCall, 0, 0, 0, 0,
+    if (!impl_->Invoke(MakeHeader(KbDrvCmdCallKernel, 0, 0, 0, 0,
                                   static_cast<uint32_t>(sizeof(request)),
                                   static_cast<uint32_t>(sizeof(KB_CALL_RESULT))),
                        &request, sizeof(request), &reply, error)) return false;
@@ -306,6 +449,6 @@ bool KernBridgeClient::CallKernel(uint64_t target, const uint64_t* args, size_t 
 
 bool KernBridgeClient::Stop(std::string* error) const {
     KB_HEADER reply{};
-    return impl_->Invoke(MakeHeader(KbCmdStop, 0, 0, 0, 0, 0, 0),
+    return impl_->Invoke(MakeHeader(KbDrvCmdStop, 0, 0, 0, 0, 0, 0),
                          nullptr, 0, &reply, error);
 }

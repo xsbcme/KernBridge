@@ -73,7 +73,7 @@ NTSTATUS KbCoreDispatch(KB_CORE* core, KB_HEADER* header,
    Safe to call twice: teardown is claimed once. */
 void KbCoreStop(KB_CORE* core, int call_from_worker);
 
-/* Capabilities bitmap for KbCmdVersion. */
+/* Capabilities bitmap for KbDrvCmdVersion. */
 unsigned long KbCoreCapabilities(void);
 
 /* Fill a version reply from wire constants. */

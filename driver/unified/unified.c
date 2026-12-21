@@ -57,7 +57,7 @@ static NTSTATUS ServiceDispatchDeviceControl(PDEVICE_OBJECT device, PIRP irp)
             status = STATUS_SUCCESS;
             information = (ULONG)sizeof(KB_HEADER) + written;
             if (information > total) information = total;
-            if (NT_SUCCESS(cmd_status) && header->cmd == KbCmdStop) {
+            if (NT_SUCCESS(cmd_status) && header->cmd == KbDrvCmdStop) {
                 KbCoreStop(&g_kb_core, 0);
             }
         }

@@ -26,29 +26,37 @@ int main() {
     KB_CHECK(KERNBRIDGE_PROTOCOL_VERSION == 1u);
 
     /* Command numbers are fixed; assert the whole wire surface. */
-    KB_CHECK(KbCmdNone == 0);
-    KB_CHECK(KbCmdPing == 1);
-    KB_CHECK(KbCmdVersion == 2);
-    KB_CHECK(KbCmdRead == 3);
-    KB_CHECK(KbCmdWrite == 4);
-    KB_CHECK(KbCmdQuery == 5);
-    KB_CHECK(KbCmdProtect == 6);
-    KB_CHECK(KbCmdAlloc == 7);
-    KB_CHECK(KbCmdFree == 8);
-    KB_CHECK(KbCmdThread == 9);
-    KB_CHECK(KbCmdProcInfo == 10);
-    KB_CHECK(KbCmdModuleEnum == 11);
-    KB_CHECK(KbCmdThreadEnum == 12);
-    KB_CHECK(KbCmdGetContext == 13);
-    KB_CHECK(KbCmdSuspend == 14);
-    KB_CHECK(KbCmdResume == 15);
-    KB_CHECK(KbCmdStop == 16);
-    KB_CHECK(KbCmdKernelRead == 17);
-    KB_CHECK(KbCmdKernelWrite == 18);
-    KB_CHECK(KbCmdCall == 19);
-    KB_CHECK(KbCmdMax == 19);
+    KB_CHECK(KbDrvCmdNone == 0);
+    KB_CHECK(KbDrvCmdPing == 1);
+    KB_CHECK(KbDrvCmdVersion == 2);
+    KB_CHECK(KbDrvCmdReadMemory == 3);
+    KB_CHECK(KbDrvCmdWriteMemory == 4);
+    KB_CHECK(KbDrvCmdQueryRegion == 5);
+    KB_CHECK(KbDrvCmdProtectMemory == 6);
+    KB_CHECK(KbDrvCmdAllocMemory == 7);
+    KB_CHECK(KbDrvCmdFreeMemory == 8);
+    KB_CHECK(KbDrvCmdCreateThread == 9);
+    KB_CHECK(KbDrvCmdProcInfo == 10);
+    KB_CHECK(KbDrvCmdModuleEnum == 11);
+    KB_CHECK(KbDrvCmdThreadEnum == 12);
+    KB_CHECK(KbDrvCmdGetContext == 13);
+    KB_CHECK(KbDrvCmdSuspendThread == 14);
+    KB_CHECK(KbDrvCmdResumeThread == 15);
+    KB_CHECK(KbDrvCmdStop == 16);
+    KB_CHECK(KbDrvCmdKernelRead == 17);
+    KB_CHECK(KbDrvCmdKernelWrite == 18);
+    KB_CHECK(KbDrvCmdCallKernel == 19);
+    KB_CHECK(KbDrvCmdProcessIdentity == 20);
+    KB_CHECK(KbDrvCmdRegionEnum == 21);
+    KB_CHECK(KbDrvCmdThreadInfo == 22);
+    KB_CHECK(KbDrvCmdSetContext == 23);
+    KB_CHECK(KbDrvCmdStashContext == 24);
+    KB_CHECK(KbDrvCmdMax == 24);
 
-    KB_HEADER h = MakeHeader(KbCmdRead, 0, 128);
+    KB_DRIVER_COMMAND driver_command = KbDrvCmdReadMemory;
+    KB_CHECK(driver_command == KbDrvCmdReadMemory);
+
+    KB_HEADER h = MakeHeader(KbDrvCmdReadMemory, 0, 128);
     KB_CHECK(h.magic == KERNBRIDGE_PROTOCOL_MAGIC);
     KB_CHECK(h.status == 0x80000000u);
     KB_CHECK(h.in_size == 0);
@@ -65,6 +73,10 @@ int main() {
     KB_CHECK((KB_CAP_PROCESS & KB_CAP_THREAD) == 0);
     KB_CHECK((KB_CAP_THREAD & KB_CAP_SECTION) == 0);
     KB_CHECK((KB_CAP_KERNEL_RW & KB_CAP_CALL) == 0);
+    KB_CHECK((KB_CAP_PROCESS_DETAIL & KB_CAP_REGION_ENUM) == 0);
+    KB_CHECK((KB_CAP_REGION_ENUM & KB_CAP_THREAD_DETAIL) == 0);
+    KB_CHECK((KB_CAP_THREAD_DETAIL & KB_CAP_CONTEXT) == 0);
+    KB_CHECK((KB_CAP_CONTEXT & 0xFu) == 0);
     KB_CHECK((KB_CAP_KERNEL_RW & 0xFu) == 0);
     KB_CHECK((KB_CAP_CALL & 0xFu) == 0);
 

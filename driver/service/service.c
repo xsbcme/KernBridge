@@ -55,9 +55,9 @@ static NTSTATUS ServiceDispatchDeviceControl(PDEVICE_OBJECT device, PIRP irp)
             status = STATUS_SUCCESS;
             information = (ULONG)sizeof(KB_HEADER) + written;
             if (information > total) information = total;
-            /* KbCmdStop is terminal for both transports: tear the core down
+            /* KbDrvCmdStop is terminal for both transports: tear the core down
                after the reply is in the buffer. Runs at PASSIVE_LEVEL. */
-            if (NT_SUCCESS(cmd_status) && header->cmd == KbCmdStop) {
+            if (NT_SUCCESS(cmd_status) && header->cmd == KbDrvCmdStop) {
                 KbCoreStop(&g_kb_core, 0);
             }
         }

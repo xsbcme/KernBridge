@@ -213,7 +213,7 @@ bool DiscoverLiveSession(SessionTags* out, std::string* error)
     for (const auto& c : candidates) {
         KB_HEADER reply{};
         const uint64_t nonce = 0x4B42504754594E31ull;  // "KBPGTYN1"
-        if (ProbeCall(c, KbCmdPing, nonce, 400, &reply) && reply.p0 == nonce) {
+        if (ProbeCall(c, KbDrvCmdPing, nonce, 400, &reply) && reply.p0 == nonce) {
             *out = c;
             return true;
         }
@@ -227,7 +227,7 @@ bool StopLiveSession(uint32_t timeout_ms, std::string* error)
     SessionTags live;
     if (!DiscoverLiveSession(&live, error)) return false;
     KB_HEADER reply{};
-    if (!ProbeCall(live, KbCmdStop, 0, timeout_ms, &reply)) {
+    if (!ProbeCall(live, KbDrvCmdStop, 0, timeout_ms, &reply)) {
         if (error) *error = "session did not acknowledge Stop";
         return false;
     }

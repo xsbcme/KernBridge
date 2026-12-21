@@ -3,11 +3,11 @@
  *
  * The previous test_stop_lifecycle used a Transport whose Call() simply set
  * stopped=true. It could not detect a broken worker thread, an unhandled
- * KbCmdStop, or a transport that kept reading a stale reply. This test builds
- * the actual Win32 Section/Event objects with FakeSectionWorker, sends KbCmdStop
+ * KbDrvCmdStop, or a transport that kept reading a stale reply. This test builds
+ * the actual Win32 Section/Event objects with FakeSectionWorker, sends KbDrvCmdStop
  * through the real SectionTransport and client facade, then checks:
  *   1. the worker thread really exited (not just a flag flip);
- *   2. Dispatch saw exactly one KbCmdStop;
+ *   2. Dispatch saw exactly one KbDrvCmdStop;
  *   3. once the worker is gone, further calls time out and the transport is
  *      poisoned instead of returning a stale reply;
  *   4. Disconnect/Stop are idempotent and do not crash after teardown.
@@ -55,7 +55,7 @@ int main() {
     KB_CHECK_EQ(reply.nonce, 0xABCD1234u);
     KB_CHECK_EQ(worker.stats().stops.load(), 0u);
 
-    /* 2. Stop: the worker dispatches KbCmdStop, replies, then leaves its loop. */
+    /* 2. Stop: the worker dispatches KbDrvCmdStop, replies, then leaves its loop. */
     KB_CHECK(client.Stop(&error));
     KB_CHECK(worker.WaitForExit(2000));
     KB_CHECK(worker.stats().stops.load() == 1);
@@ -83,6 +83,6 @@ int main() {
     client.Disconnect();  // idempotent
 
     worker.Stop();  // idempotent after the worker already exited
-    std::puts("test_section_stop_real: PASS (real worker exited on KbCmdStop)");
+    std::puts("test_section_stop_real: PASS (real worker exited on KbDrvCmdStop)");
     return 0;
 }
