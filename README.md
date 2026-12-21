@@ -119,15 +119,15 @@ CTest、Mock E2E 和实机 E2E 均提供可复现的测试入口；其中实机�
 推送语义化版本标签后，GitHub Actions 会自动创建 Release，并附加对应版本的源码压缩包：
 
 ```powershell
-git tag -a v0.1.0 -m "KernBridge v0.1.0"
-git push origin v0.1.0
+git tag -a v0.2.0 -m "KernBridge v0.2.0"
+git push origin v0.2.0
 ```
 
 发布工作流只响应 `v*.*.*` 标签，并使用 GitHub 自动生成变更说明。
 
 ## 范围与安全边界
 
-KernBridge 提供类型化的进程/内存/线程命令（1–16）与不受限的内核访问扩展（17–19）：任意虚拟地址读写与通用内核函数调用。所有命令共用 72 字节请求头，输入输出仍在数据区边界内校验。无效地址在触碰内存前由底层拦截：`KbIsUserVa()` 统一用户态地址边界，`KbValidateVa()` 逐级遍历页表校验映射与权限，`KbSafeReadField()` 经 `MmCopyMemory` 读取字段；异常通过 NTSTATUS / KB_CALL_RESULT 返回。Service/IOCTL 和 kdmapper/Section 都是项目支持的核心路径，加载方式由部署环境配置。
+KernBridge 提供类型化的进程/内存/线程命令（1–16）、不受限的内核访问扩展（17–19）、进程/区域/线程查询（20–22）与上下文控制（23–24）。`ReadMemory` 支持读取任意存活进程的任意可读虚拟地址：用户半区按 PID 直接引用 `EPROCESS` 后调用 `MmCopyVirtualMemory`，不经过进程句柄或保护级别过滤；内核半区经 `KbValidateVa()` 校验后调用 `MmCopyMemory`。SDK 自动拆分大于单个数据区的读取，不把传输容量变成读取长度上限。所有命令共用 72 字节请求头，单次传输的输入输出仍受数据区容量约束；写命令继续只接受用户态地址。地址逐级校验包含每级 RW/NX 有效权限与规范地址检查，字段读取经 `MmCopyMemory`；异常通过 NTSTATUS / KB_CALL_RESULT 返回。Service/IOCTL 和 kdmapper/Section 都是项目支持的核心路径，加载方式由部署环境配置。
 
 仅在你拥有或明确获准测试的系统和进程上使用本项目。更多信息见[项目范围](docs/WORK-SCOPE.md)与[双加载架构](docs/DUAL-LOAD-ARCHITECTURE.md)。
 

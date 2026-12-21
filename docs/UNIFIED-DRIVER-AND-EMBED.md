@@ -57,6 +57,6 @@ static BOOLEAN IsServiceDriverObject(PDRIVER_OBJECT object)
 
 ## 验证
 
-- CTest 覆盖真实 dispatch switch、命令 17–19 契约、Section 通道 Stop 和嵌入镜像契约。
+- CTest 覆盖真实 dispatch switch、命令 17–22 契约、Section 通道 Stop 和嵌入镜像契约。
 - `build_consumer.bat` 验证消费者可以链接 SDK，并核对嵌入镜像摘要。
 - `kblive` 同时支持嵌入镜像和显式路径两种调用方式，二者进入同一套内核原语和传输验证流程。

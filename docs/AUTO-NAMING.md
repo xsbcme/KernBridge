@@ -34,7 +34,7 @@
   - 关键 ABI 细节（Win10 x64 实测）：`STATUS_MORE_ENTRIES = 0x105` 是 **成功** severity，缓冲区里已有
     部分结果，必须用 `Context` 翻页；条目是固定 32 字节步长；`UNICODE_STRING.Buffer` 是内核重定位过的
     **绝对指针**，不是相对偏移（把它当 offset 会段错误）。
-- `DiscoverLiveSession()`：按后缀倒序（时间戳型 nonce，新会话在后），对每个候选发 `KbCmdPing`
+- `DiscoverLiveSession()`：按后缀倒序（时间戳型 nonce，新会话在后），对每个候选发 `KbDrvCmdPing`
   （nonce `0x4B42504754594E31`），第一个应答且回显 nonce 的即为活会话。避免绑定到只剩名字的残留对象。
 - `SectionTransport::Connect()` 未传显式 tag 时自动调 `DiscoverLiveSession()`。
 - `loader.cpp`：`SectionAlive()` 用发现代替固定名探测；`KdMapperLoader::Load()` 在调用 km.exe 前
@@ -42,7 +42,7 @@
 
 ### Stop 语义
 
-`StopLiveSession()` 发 `KbCmdStop`，等对象名消失才返回成功。真实 worker 在 `KbCoreStop` 里关闭句柄、
+`StopLiveSession()` 发 `KbDrvCmdStop`，等对象名消失才返回成功。真实 worker 在 `KbCoreStop` 里关闭句柄、
 `MmUnmapViewInSystemSpace`，名字随之消失。测试桩在收到 Stop 后也模拟拆对象，使判据可自动化验证。
 
 ## 测试

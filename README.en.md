@@ -119,15 +119,15 @@ CTest, mock E2E, and live E2E entry points are included for reproducible validat
 Pushing a semantic version tag automatically creates a GitHub Release with a source archive for that version:
 
 ```powershell
-git tag -a v0.1.0 -m "KernBridge v0.1.0"
-git push origin v0.1.0
+git tag -a v0.2.0 -m "KernBridge v0.2.0"
+git push origin v0.2.0
 ```
 
 The release workflow responds only to `v*.*.*` tags and uses GitHub generated release notes.
 
 ## Scope and safety boundary
 
-KernBridge provides typed process/memory/thread commands (1-16) and an unrestricted kernel-access extension (17-19): arbitrary virtual-address read/write and a generic kernel function call. All commands share the 72-byte header, with input/output still bounded to the data region. Invalid addresses are rejected by the kernel before any memory is touched: `KbIsUserVa()` centralizes the user-VA boundary, `KbValidateVa()` walks the page tables to verify mapping and permissions, and `KbSafeReadField()` reads fields through `MmCopyMemory`. Faults are reported through NTSTATUS / KB_CALL_RESULT. Service/IOCTL and kdmapper/Section are both supported core paths, with the loading configuration supplied by the deployment environment.
+KernBridge provides typed process/memory/thread commands (1-16), an unrestricted kernel-access extension (17-19), process/region/thread queries (20-22), and context control (23-24). `ReadMemory` reads any readable virtual address of any live process: user-half reads reference the target `EPROCESS` directly by PID and use `MmCopyVirtualMemory`, with no process handle or protection-level filter; kernel-half reads pass `KbValidateVa()` and use `MmCopyMemory`. The SDK automatically splits reads larger than one data region, so transport capacity is not a read-length limit. All commands share the 72-byte header, and each transfer's input/output remains bounded by the data region; write commands still accept user-mode addresses only. Address validation checks canonical form and effective RW/NX permission at every paging level, and field reads use `MmCopyMemory`. Faults are reported through NTSTATUS / KB_CALL_RESULT. Service/IOCTL and kdmapper/Section are both supported core paths, with the loading configuration supplied by the deployment environment.
 
 Use this project only on systems and processes you own or are explicitly authorized to test. See [project scope](docs/WORK-SCOPE.md) and the [dual-load architecture](docs/DUAL-LOAD-ARCHITECTURE.md).
 

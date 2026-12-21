@@ -3,40 +3,49 @@
 协议命令号定义在 `include/kernbridge/protocol.h`，内核分发在 `kernel/src/dispatch.c`，实现在
 `kernel/src/primitives.c`（内存/进程）与 `kernel/src/process.c`（进程/线程/模块）。
 
-## 19 条命令的实际状态
+## 24 条命令的实际状态
 
 | # | 命令 | 实现函数 | 状态 | 验证 |
 | --- | --- | --- | --- | --- |
-| 1 | `KbCmdPing` | dispatch 内 p0 回显 | 可用 | `test_client_api` |
-| 2 | `KbCmdVersion` | `KbCoreBuildVersion` | 可用 | `test_client_api` |
-| 3 | `KbCmdRead` | `KbReadMemory` | 可用 | `test_client_api` |
-| 4 | `KbCmdWrite` | `KbWriteMemory` | 可用 | `test_client_api` |
-| 5 | `KbCmdQuery` | `KbQueryRegion` | 可用 | `test_primitive_contract` |
-| 6 | `KbCmdProtect` | `KbProtectMemory` | 可用 | `test_client_api` |
-| 7 | `KbCmdAlloc` | `KbAllocMemory` | 可用 | `test_client_api` |
-| 8 | `KbCmdFree` | `KbFreeMemory` | 可用 | `test_client_api` |
-| 9 | `KbCmdThread` | `KbCreateThread` | 已修复 | 见下方 |
-| 10 | `KbCmdProcInfo` | `KbProcInfo` | 可用 | `test_client_api` |
-| 11 | `KbCmdModuleEnum` | `KbModuleEnum`（VAD 扫描） | 唯一路径 | `test_module_enum_vad` |
-| 12 | `KbCmdThreadEnum` | `KbThreadEnum` | 已修复 | 见下方 |
-| 13 | `KbCmdGetContext` | `KbGetContext` | 已修复 | 用户态 CONTEXT 缓冲 + 真机 E2E |
-| 14 | `KbCmdSuspend` | `KbSuspendThread` | 已修复 | 见下方 |
-| 15 | `KbCmdResume` | `KbResumeThread` | 已修复 | 见下方 |
-| 16 | `KbCmdStop` | worker teardown | 已修复 | 见下方 |
-| 17 | `KbCmdKernelRead` | `KbKernelRead`（`KbValidateVa` 预检 + MmCopyMemory） | 增量扩展 | `test_unrestricted`, `e2e_mock`, 实机 |
-| 18 | `KbCmdKernelWrite` | `KbKernelWrite`（`KbValidateVa` 预检 + SEH 包裹 RtlCopyMemory） | 增量扩展 | `test_unrestricted`, `e2e_mock`, 实机 |
-| 19 | `KbCmdCall` | `KbCallKernel`（`KbValidateVa` 预检 + 固定 8 参数间接调用 + SEH） | 增量扩展 | `test_unrestricted`, `e2e_mock`, 实机 |
+| 1 | `KbDrvCmdPing` | dispatch 内 p0 回显 | 可用 | `test_client_api` |
+| 2 | `KbDrvCmdVersion` | `KbCoreBuildVersion` | 可用 | `test_client_api` |
+| 3 | `KbDrvCmdReadMemory` | `KbReadMemory` | 可用 | `test_client_api` |
+| 4 | `KbDrvCmdWriteMemory` | `KbWriteMemory` | 可用 | `test_client_api` |
+| 5 | `KbDrvCmdQueryRegion` | `KbQueryRegion` | 可用 | `test_primitive_contract` |
+| 6 | `KbDrvCmdProtectMemory` | `KbProtectMemory` | 可用 | `test_client_api` |
+| 7 | `KbDrvCmdAllocMemory` | `KbAllocMemory` | 可用 | `test_client_api` |
+| 8 | `KbDrvCmdFreeMemory` | `KbFreeMemory` | 可用 | `test_client_api` |
+| 9 | `KbDrvCmdCreateThread` | `KbCreateThread` | 已修复 | 见下方 |
+| 10 | `KbDrvCmdProcInfo` | `KbProcInfo` | 可用 | `test_client_api` |
+| 11 | `KbDrvCmdModuleEnum` | `KbModuleEnum`（VAD 扫描） | 唯一路径 | `test_module_enum_vad` |
+| 12 | `KbDrvCmdThreadEnum` | `KbThreadEnum` | 已修复 | 见下方 |
+| 13 | `KbDrvCmdGetContext` | `KbGetContext` | 已修复 | 用户态 CONTEXT 缓冲 + 真机 E2E |
+| 14 | `KbDrvCmdSuspendThread` | `KbSuspendThread` | 已修复 | 见下方 |
+| 15 | `KbDrvCmdResumeThread` | `KbResumeThread` | 已修复 | 见下方 |
+| 16 | `KbDrvCmdStop` | worker teardown | 已修复 | 见下方 |
+| 17 | `KbDrvCmdKernelRead` | `KbKernelRead`（`KbValidateVa` 预检 + MmCopyMemory） | 增量扩展 | `test_unrestricted`, `e2e_mock`, 实机 |
+| 18 | `KbDrvCmdKernelWrite` | `KbKernelWrite`（`KbValidateVa` 预检 + SEH 包裹 RtlCopyMemory） | 增量扩展 | `test_unrestricted`, `e2e_mock`, 实机 |
+| 19 | `KbDrvCmdCallKernel` | `KbCallKernel`（`KbValidateVa` 预检 + 固定 8 参数间接调用 + SEH） | 增量扩展 | `test_unrestricted`, `e2e_mock`, 实机 |
+| 20 | `KbDrvCmdProcessIdentity` | `KbProcessIdentity`（PID、父 PID、会话、镜像名、基址、PEB、创建时间） | 增量扩展 | `test_primitive_contract`, `test_dispatch_execute`, 实机待补 |
+| 21 | `KbDrvCmdRegionEnum` | `KbRegionEnum`（`ZwQueryVirtualMemory` 分页遍历 + 游标续传） | 增量扩展 | `test_primitive_contract`, `test_dispatch_execute`, 实机待补 |
+| 22 | `KbDrvCmdThreadInfo` | `KbThreadInfo`（线程归属校验 + `ThreadBasicInformation`） | 增量扩展 | `test_primitive_contract`, `test_dispatch_execute`, 实机待补 |
+| 23 | `KbDrvCmdSetContext` | `KbSetContext`（现场抓完整 CONTEXT，只覆盖整数/控制寄存器，XMM/FPU 保留；`PsSetContextThread`） | 增量扩展 | `test_client_api`, `test_dispatch_validation`, 真机 hijack |
+| 24 | `KbDrvCmdStashContext` | `KbStashContext`（抓完整 CONTEXT 直写目标用户 VA，供 `NtContinue` 恢复） | 增量扩展 | `test_client_api`, `test_dispatch_validation`, 真机 hijack |
 
-**19/19 命令均有内核实现与用户态类型化方法**，端到端覆盖由 `tests/test_primitive_contract.cpp`
-逐条断言（命令号、magic/version、pending 哨兵、19 条全可达）。命令 17–19 为不受限扩展，
-通过 `KB_CAP_KERNEL_RW` / `KB_CAP_CALL` 通告；旧驱动将其作为未知命令拒绝。
+**24/24 命令均有内核实现与用户态类型化方法**，端到端覆盖由 `tests/test_primitive_contract.cpp`
+逐条断言（命令号、magic/version、pending 哨兵、24 条全可达）。命令 17–19 为不受限扩展，
+通过 `KB_CAP_KERNEL_RW` / `KB_CAP_CALL` 通告；命令 20–22 通过进程详情、区域枚举和线程详情能力位通告；
+命令 23–24 通过 `KB_CAP_CONTEXT` 通告；旧驱动将新增命令作为未知命令拒绝。
 
 ### 底层地址与字段校验
 
-- `include/kernbridge/protocol.h` 的 `KbIsUserVa()` / `KB_USER_VA_LIMIT` 是唯一用户地址边界，
-  被 `KbReadMemory`、`KbWriteMemory`、`KbCreateThread(start)` 与 e2e mock worker 共用。
-- `kernel/src/unrestricted.c` 的 `KbValidateVa()` 在任意 VA 读写/调用前遍历
-  CR3→PML4(→PML5)→PDPT→PD→PT，校验 present/RW/NX 与 2 MB/1 GB 大页；页表帧用
+- `include/kernbridge/protocol.h` 的 `KbIsUserVa()` / `KB_USER_VA_LIMIT` 是写侧用户地址边界，
+  被 `KbWriteMemory`、`KbCreateThread(start)` 与 e2e mock worker 共用。`ReadMemory` 是例外：它同时接受
+  用户半区和 `KbIsKernelVa()` 内核半区，拒绝回绕、零地址、跨区和非规范范围；SDK 自动分块读取任意长度。
+- `kernel/src/primitives.c` 的 `KbReadMemory()` 按 PID 直接取得 `EPROCESS`，用户半区调用
+  `MmCopyVirtualMemory`，没有进程句柄、`PROCESS_VM_READ` 或保护级别过滤；内核半区转交 `KbKernelRead()`。
+- `kernel/src/unrestricted.c` 的 `KbValidateVa()` 在任意内核 VA 读写/调用前先校验规范地址，再遍历
+  CR3→PML4(→PML5)→PDPT→PD→PT，校验每一级有效 RW/NX 与 2 MB/1 GB 大页；页表帧用
   `MmCopyMemory(MM_COPY_MEMORY_PHYSICAL)` 读取。SEH 只兜检查与使用之间的竞态。
 - `kernel/src/primitives.c` 的 `KbSafeReadField()` 经 `MmCopyMemory` 读 PEB+0x10 与
   EPROCESS 字段，未映射页返回 NTSTATUS 而不是 0x50 bugcheck。
@@ -58,12 +67,12 @@ E2E 验证覆盖 `kernel_read`、`kernel_read_fault`、`kernel_write_fault`、`k
   全部是 `ntoskrnl.lib` 导出函数；`ObjectType` 传 NULL，不引入 `PsProcessType` 数据符号。
 - 不读 PEB、不读 LDR、不读 `LDR_DATA_TABLE_ENTRY`，没有偏移表，也没有 `KbSetPebOffsets`。
   手工映射/卸载模块留下的 `FullDllName.Buffer == (PVOID)-1` 不再进入代码路径。
-- `entry_point = 0`：VAD 不含 PE 头信息，不伪造起始地址；需要时由调用方组合 `KbCmdRead`
+- `entry_point = 0`：VAD 不含 PE 头信息，不伪造起始地址；需要时由调用方组合 `KbDrvCmdReadMemory`
   自行解析 PE。
 - 容量上限 `KB_MAX_MODULE_ENTRIES=1024`；缓冲区不足时保留已写入条目并返回
   `STATUS_BUFFER_TOO_SMALL`。
 
-协议层只有 `KbCmdModuleEnum = 11`。`KbCmdModuleEnumV2` / `KbCmdMax` / `ModuleEnumV2`
+协议层只有 `KbDrvCmdModuleEnum = 11`。`ModuleEnumV2`
 已从协议、内核、客户端、测试与 e2e mock 中删除，不存在兼容兜底路径。
 
 ## 本轮修复的 6 条死原语
@@ -99,7 +108,7 @@ E2E 验证覆盖 `kernel_read`、`kernel_read_fault`、`kernel_write_fault`、`k
   `PsResumeProcess`。x64 Windows 10/11 没有稳定的按线程挂起导出。
 - `KbCreateThread` bit0 flags 映射为 `CreateSuspended`；返回 tid（`CLIENT_ID.UniqueThread`），
   线程句柄随即关闭，不泄漏。
-- `KbCmdStop` 在两条通道上都是终态：
+- `KbDrvCmdStop` 在两条通道上都是终态：
   - Section：worker 回包后自清理（`KbCoreStop(core, from_worker=1)`），之后调用全部超时；
   - IOCTL：Service 门面回包后拆 core，之后任何命令返回 `STATUS_DEVICE_NOT_READY`（`core->ready == 0`）。
   dispatch 里只返回成功——在分发帧释放会 double-free。
@@ -115,5 +124,8 @@ E2E 验证覆盖 `kernel_read`、`kernel_read_fault`、`kernel_write_fault`、`k
   `KbSetProcessOffsets` 更新。字段读取已改为 `KbSafeReadField()`，坏偏移只会返回 NTSTATUS，
   不再触发内核页故障。模块枚举已不走 PEB，不受该项影响。
 - 跨进程实机加载支持 `kblive --loader kdmapper --transport section`；WDK `/kernel /WX /W4` 构建与
-  19 条命令的真实 `dispatch.c` 路由均纳入验证流程，避免 mock 重实现 switch 造成的分叉盲区。
-- `SetContext` 内核侧已有 `PsSetContextThread` 声明但未开放为 wire 命令（协议 1.x 不含写寄存器）。
+  24 条命令的真实 `dispatch.c` 路由均纳入验证流程，避免 mock 重实现 switch 造成的分叉盲区。
+- `SetContext`(23) / `StashContext`(24) 已开放为 wire 命令，支撑不建线程的驱动级 hijack：
+  同一目标页既放桩又放完整 CONTEXT，改 RIP 后 `NtContinue` 恢复全部寄存器，绕开 CFG 起址检查
+  与 EAC 线程创建回调。内核实现在 `kernel/src/process.c`，与 `KbGetContext` 共用"进程冻结 +
+  目标用户页 + KeStackAttachProcess"的验证过路径。

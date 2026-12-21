@@ -8,7 +8,7 @@
 1. **断言不依赖 NDEBUG**。`build_user.bat` 用 `CMAKE_BUILD_TYPE=Release`，Ninja 传 `/DNDEBUG`，
    `assert()` 会被预处理器删掉。全部测试用 `tests/kb_check.hpp` 的 `KB_CHECK` / `KB_CHECK_EQ` / `KB_REQUIRE`。
 2. **不要在测试里重写被测逻辑**。`KbValidateRequest()` 放在 `include/kernbridge/protocol.h`，内核派发和
-   单元测试编译同一份源码。mock worker 也调用它，不再自带一份校验 —— 上一轮 `KbCmdWrite` 的 p2 越界
+   单元测试编译同一份源码。mock worker 也调用它，不再自带一份校验 —— 上一轮 `KbDrvCmdWriteMemory` 的 p2 越界
    就是因为 mock 比内核更严而漏掉的。
 
 ## 1. 分层定义
@@ -31,17 +31,17 @@ CTest 默认包含 unit、integration 和 e2e-mock 三类检查；需要全局�
 ### test_dispatch_validation.cpp（新增，最关键）
 直接调用 `KbValidateRequest()`，即 `KbCoreDispatch` 开头调用的同一个函数。
 
-1. 19 条命令的最小合法请求全部 `STATUS_SUCCESS`。
+1. 24 条命令的最小合法请求全部 `STATUS_SUCCESS`。
 2. null header → INVALID_PARAMETER。
 3. magic 错 → INVALID_DEVICE_REQUEST；version 错 → REVISION_MISMATCH。
-4. cmd=0 / cmd=20（`KbCmdMax+1`）/ cmd=0xFFFFFFFF → INVALID_DEVICE_REQUEST。
+4. cmd=0 / cmd=25（`KbDrvCmdMax+1`）/ cmd=0xFFFFFFFF → INVALID_DEVICE_REQUEST。
 5. in_size / out_capacity 超数据区 → BUFFER_TOO_SMALL。
-6. **KbCmdWrite 的 p2**：`p2 = cap+1`、`p2 = 0xFFFFFFFF`、`in_size < p2`、`p2 = 0` 全部拒绝；
+6. **KbDrvCmdWriteMemory 的 p2**：`p2 = cap+1`、`p2 = 0xFFFFFFFF`、`in_size < p2`、`p2 = 0` 全部拒绝；
    `p2 = in_size = cap` 通过。
-7. KbCmdRead：`p2 > out_capacity`、`p2 > cap`、`p2 = 0` 全部拒绝。
+7. KbDrvCmdReadMemory：`p2 > out_capacity`、`p2 > cap`、`p2 = 0` 全部拒绝。
 8. 结构化回包（Version/Query/ProcInfo/GetContext）容量不足 → BUFFER_TOO_SMALL；`capacity=0` 同样拒绝。
 9. 64 位尺寸截断：Alloc p1=4GB、Protect p2=4GB、Free p2=4GB 拒绝；Free p2=0 通过（MEM_RELEASE 忽略大小）。
-10. `KbCmdUsesDataRegionAsInput` 仅对 KbCmdWrite / KbCmdKernelWrite / KbCmdCall 为真。
+10. `KbDrvUsesDataRegionAsInput` 仅对 KbDrvCmdWriteMemory / KbDrvCmdKernelWrite / KbDrvCmdCallKernel 为真。
 11. 枚举上限 `KB_MAX_MODULE_ENTRIES` / `KB_MAX_THREAD_ENTRIES` 存在且各满额数组仍放得进一个数据区。
 12. `KbIsUserVa()` 边界：0、非规范地址、`KB_USER_VA_LIMIT` 及以上拒绝，页内最高合法地址通过。
 13. 命令 17/18：`p0` 地址、`p2` 尺寸、in/out 容量任一越界即拒绝；命令 19：`KB_CALL_ARGS`/`KB_CALL_RESULT`
@@ -62,7 +62,7 @@ CTest 默认包含 unit、integration 和 e2e-mock 三类检查；需要全局�
 
 ### test_section_stop_real.cpp（新增）
 用真实 `FakeSectionWorker`（线程 + 事件 + section）+ `SectionTransport` + client 跑 Stop：
-worker 线程真的退出、Dispatch 见到恰好一次 KbCmdStop、之后再调用超时且传输被毒化、Disconnect 幂等。
+worker 线程真的退出、Dispatch 见到恰好一次 KbDrvCmdStop、之后再调用超时且传输被毒化、Disconnect 幂等。
 取代旧 `test_stop_lifecycle` 只测假 Transport 的 `stopped=true` 自设标志。
 
 ### test_write_payload.cpp
@@ -120,7 +120,7 @@ client 门面的边界与回包合法性：
 ### 其余
 `test_protocol_layout`、`test_header_contract`、`test_transport_mock`、`test_client_embedding`、
 `test_client_api`、`test_primitive_contract`：布局/契约/嵌入，见文件头注释。`test_primitive_contract`
-另断言 19 条命令号固定、magic/version 与 pending 哨兵，并逐条确认类型化 client 方法可达。
+另断言 24 条命令号固定、magic/version 与 pending 哨兵，并逐条确认类型化 client 方法可达。
 
 ## 3. e2e 用例清单
 
@@ -210,7 +210,7 @@ Stop 是唯一卸载路径；Stop 之后所有调用超时，符合设计。
 | mode | 覆盖 | 判据 |
 | --- | --- | --- |
 | cycle | load→ping→stop→unload × N | 每轮 ok，无残留 session |
-| concurrent-stop | M 客户端并发 KbCmdStop | 恰好 1 个赢，其余超时，进程不崩 |
+| concurrent-stop | M 客户端并发 KbDrvCmdStop | 恰好 1 个赢，其余超时，进程不崩 |
 | unload-vs-stop | DriverUnload 与 Stop 同时发生 | `stop_claimed` 单所有者，不双释放、不崩 |
 | rapid-reload | 无 ping 快速 load/unload × N | 命中入口快速返回 + 中途失败清理路径 |
 
